@@ -1,0 +1,683 @@
+package app.todo.data
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import app.todo.model.Category
+import app.todo.model.Draft
+import app.todo.model.Repeat
+import app.todo.model.clampedDate
+import app.todo.model.clockLabel
+import app.todo.model.fullDate
+import app.todo.model.occurrenceKey
+import app.todo.model.occursOnToday
+import app.todo.model.shortDate
+import app.todo.model.showsInWidget
+import app.todo.model.upcomingDate
+import app.todo.model.nextReminder
+import app.todo.model.remindsOn
+import app.todo.model.weekdaysLabel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.io.File
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
+import java.time.ZoneId
+import java.util.UUID
+
+data class TodoItem(
+    val id: Long,
+    val title: String,
+    val notes: String,
+    val repeat: Repeat,
+    val dueDate: LocalDate?,
+    val month: Int?,
+    val day: Int?,
+    val subtitle: String?,
+    val imagePaths: List<String>,
+    val minutes: Int?,
+    val category: Category?,
+    val timeLabel: String?,
+    val weekdays: Int? = null,
+    val appPackage: String? = null,
+    val widgetLeadMinutes: Int? = null,
+    val scheduleOn: LocalDate? = null,
+)
+
+private fun TodoItem.asDraft() = Draft(
+    title, repeat, dueDate, month, day, minutes, category, weekdays, widgetLeadMinutes,
+)
+
+data class TodayBundle(
+    val date: LocalDate,
+    val open: List<TodoItem>,
+    val completed: List<TodoItem>,
+    val widgetOpen: List<TodoItem> = emptyList(),
+)
+
+data class UpcomingBundle(
+    val date: LocalDate,
+    val items: List<TodoItem>,
+)
+
+data class HistoryEntry(
+    val item: TodoItem,
+    val occurrence: String,
+    val completedOn: LocalDate,
+)
+
+data class HistoryBundle(
+    val date: LocalDate,
+    val entries: List<HistoryEntry>,
+)
+
+data class ReminderPlan(
+    val id: Long,
+    val atMillis: Long,
+    val title: String,
+)
+
+class TodoStore(context: Context) {
+    private val appContext = context.applicationContext
+    private val db = TodoDatabase(appContext)
+    private val lock = Any()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val listeners = linkedSetOf<() -> Unit>()
+    private val zone: ZoneId = ZoneId.systemDefault()
+
+    private val _today = MutableStateFlow(TodayBundle(LocalDate.now(), emptyList(), emptyList()))
+    private val _upcoming = MutableStateFlow(UpcomingBundle(LocalDate.now(), emptyList()))
+    private val _history = MutableStateFlow(HistoryBundle(LocalDate.now(), emptyList()))
+    val today: StateFlow<TodayBundle> = _today.asStateFlow()
+    val upcoming: StateFlow<UpcomingBundle> = _upcoming.asStateFlow()
+    val history: StateFlow<HistoryBundle> = _history.asStateFlow()
+
+    init {
+        synchronized(lock) { reloadLocked() }
+    }
+
+    fun addListener(listener: () -> Unit) {
+        synchronized(listeners) { listeners.add(listener) }
+    }
+
+    fun peekToday(): TodayBundle = synchronized(lock) {
+        if (_today.value.date != LocalDate.now()) reloadLocked()
+        _today.value
+    }
+
+    fun refresh() {
+        synchronized(lock) { reloadLocked() }
+        notifyListeners()
+    }
+
+    fun insert(draft: Draft) {
+        synchronized(lock) {
+            val values = ContentValues().apply {
+                put("title", draft.title)
+                put("notes", "")
+                put("repeat", draft.repeat.name)
+                if (draft.dueDate == null) putNull("due_date") else put("due_date", draft.dueDate.toString())
+                if (draft.month == null) putNull("month") else put("month", draft.month)
+                if (draft.day == null) putNull("day") else put("day", draft.day)
+                if (draft.minutes == null) putNull("minutes") else put("minutes", draft.minutes)
+                if (draft.category == null) putNull("category") else put("category", draft.category.name)
+                if (draft.weekdays == null) putNull("weekdays") else put("weekdays", draft.weekdays)
+                if (draft.widgetLeadMinutes == null) putNull("widget_lead") else put("widget_lead", draft.widgetLeadMinutes)
+                put("created_at", System.currentTimeMillis())
+            }
+            db.writableDatabase.insert("todos", null, values)
+            reloadLocked()
+        }
+        notifyListeners()
+    }
+
+    fun toggle(id: Long): Boolean {
+        val nowDone = synchronized(lock) {
+            val raw = findLocked(id) ?: return false
+            val today = LocalDate.now()
+            val key = occurrenceKey(raw.repeat, today, raw.weekdays)
+            val done = hasCompletionLocked(id, key)
+            if (done) {
+                db.writableDatabase.delete(
+                    "completions",
+                    "todo_id = ? AND occurrence = ?",
+                    arrayOf(id.toString(), key),
+                )
+            } else {
+                val values = ContentValues().apply {
+                    put("todo_id", id)
+                    put("occurrence", key)
+                    put("completed_at", System.currentTimeMillis())
+                }
+                db.writableDatabase.insertWithOnConflict(
+                    "completions",
+                    null,
+                    values,
+                    SQLiteDatabase.CONFLICT_REPLACE,
+                )
+            }
+            reloadLocked()
+            !done
+        }
+        notifyListeners()
+        return nowDone
+    }
+
+    fun completeToday(id: Long) {
+        val changed = synchronized(lock) {
+            val raw = findLocked(id) ?: return@synchronized false
+            val key = occurrenceKey(raw.repeat, LocalDate.now(), raw.weekdays)
+            if (hasCompletionLocked(id, key)) return@synchronized false
+            val values = ContentValues().apply {
+                put("todo_id", id)
+                put("occurrence", key)
+                put("completed_at", System.currentTimeMillis())
+            }
+            db.writableDatabase.insertWithOnConflict(
+                "completions",
+                null,
+                values,
+                SQLiteDatabase.CONFLICT_REPLACE,
+            )
+            reloadLocked()
+            true
+        }
+        if (changed) notifyListeners()
+    }
+
+    fun updateTitle(id: Long, title: String) {
+        val cleaned = title.trim()
+        if (cleaned.isEmpty()) return
+        update(id) { put("title", cleaned) }
+    }
+
+    fun updateNotes(id: Long, notes: String) {
+        update(id) { put("notes", notes) }
+    }
+
+    fun updateRepeat(id: Long, repeat: Repeat) {
+        synchronized(lock) {
+            val raw = findLocked(id) ?: return
+            val today = LocalDate.now()
+            val values = ContentValues()
+            when (repeat) {
+                Repeat.DAILY -> {
+                    values.put("repeat", Repeat.DAILY.name)
+                    values.putNull("due_date")
+                    values.putNull("month")
+                    values.putNull("day")
+                    values.putNull("weekdays")
+                }
+                Repeat.WEEKLY -> {
+                    values.put("repeat", Repeat.WEEKLY.name)
+                    values.putNull("due_date")
+                    values.putNull("month")
+                    values.putNull("day")
+                    val mask = raw.weekdays?.takeIf { it != 0 }
+                    if (mask == null) values.putNull("weekdays") else values.put("weekdays", mask)
+                }
+                Repeat.YEARLY -> {
+                    val month = raw.month ?: raw.dueDate?.monthValue ?: today.monthValue
+                    val day = raw.day ?: raw.dueDate?.dayOfMonth ?: today.dayOfMonth
+                    values.put("repeat", Repeat.YEARLY.name)
+                    values.putNull("due_date")
+                    values.put("month", month)
+                    values.put("day", day)
+                    values.putNull("weekdays")
+                }
+                Repeat.ONCE -> {
+                    val due = raw.dueDate ?: raw.month?.let { month ->
+                        raw.day?.let { day -> clampedDate(today.year, month, day).let { date ->
+                            if (date.isBefore(today)) clampedDate(today.year + 1, month, day) else date
+                        } }
+                    }
+                    values.put("repeat", Repeat.ONCE.name)
+                    if (due == null) values.putNull("due_date") else values.put("due_date", due.toString())
+                    values.putNull("month")
+                    values.putNull("day")
+                    values.putNull("weekdays")
+                }
+            }
+            db.writableDatabase.update("todos", values, "id = ?", arrayOf(id.toString()))
+            db.writableDatabase.delete("completions", "todo_id = ?", arrayOf(id.toString()))
+            reloadLocked()
+        }
+        notifyListeners()
+    }
+
+    fun updateDueDate(id: Long, dueDate: LocalDate?) {
+        synchronized(lock) {
+            val values = ContentValues().apply {
+                if (dueDate == null) putNull("due_date") else put("due_date", dueDate.toString())
+            }
+            db.writableDatabase.update("todos", values, "id = ?", arrayOf(id.toString()))
+            reloadLocked()
+        }
+        notifyListeners()
+    }
+
+    fun updateOnce(id: Long, dueDate: LocalDate, minutes: Int) {
+        synchronized(lock) {
+            val values = ContentValues().apply {
+                put("due_date", dueDate.toString())
+                put("minutes", minutes)
+            }
+            db.writableDatabase.update("todos", values, "id = ?", arrayOf(id.toString()))
+            reloadLocked()
+        }
+        notifyListeners()
+    }
+
+    fun hasTimed(): Boolean = synchronized(lock) {
+        loadRawsLocked().any { it.minutes != null }
+    }
+
+    fun reminderPlans(now: LocalDateTime = LocalDateTime.now()): List<ReminderPlan> = synchronized(lock) {
+        val today = now.toLocalDate()
+        val nowMinutes = now.hour * 60 + now.minute
+        val completions = loadCompletionsLocked()
+        loadRawsLocked().mapNotNull { raw ->
+            val records = completions[raw.id].orEmpty()
+            val periodDone = records.any { it.occurrence == occurrenceKey(raw.repeat, today, raw.weekdays) }
+            val yearDone = records.any { it.occurrence == today.year.toString() }
+            val whenAt = nextReminder(raw.draft(), today, nowMinutes, periodDone, yearDone) ?: return@mapNotNull null
+            ReminderPlan(raw.id, whenAt.atZone(zone).toInstant().toEpochMilli(), raw.title)
+        }
+    }
+
+    fun claimReminder(id: Long, firedAt: Long): String? = synchronized(lock) {
+        val raw = findLocked(id) ?: return null
+        val minutes = raw.minutes ?: return null
+        val fired = Instant.ofEpochMilli(firedAt).atZone(zone).toLocalDateTime()
+        val firedMinutes = fired.hour * 60 + fired.minute
+        val delta = kotlin.math.abs(firedMinutes - minutes)
+        if (delta > 90 && 24 * 60 - delta > 90) return null
+        if (!remindsOn(raw.draft(), fired.toLocalDate())) return null
+        val key = occurrenceKey(raw.repeat, fired.toLocalDate(), raw.weekdays)
+        if (hasCompletionLocked(id, key)) return null
+        raw.title
+    }
+
+    fun updateMonthDay(id: Long, month: Int, day: Int) {
+        update(id) {
+            put("month", month)
+            put("day", day)
+        }
+    }
+
+    fun updateMinutes(id: Long, minutes: Int?) {
+        update(id) {
+            if (minutes == null) {
+                putNull("minutes")
+                putNull("widget_lead")
+            } else {
+                put("minutes", minutes)
+            }
+        }
+    }
+
+    fun updateCategory(id: Long, category: Category?) {
+        update(id) {
+            if (category == null) putNull("category") else put("category", category.name)
+        }
+    }
+
+    fun updateWeekdays(id: Long, weekdays: Int) {
+        update(id) {
+            if (weekdays == 0) putNull("weekdays") else put("weekdays", weekdays)
+        }
+    }
+
+    fun updateWidgetLead(id: Long, leadMinutes: Int?) {
+        update(id) {
+            if (leadMinutes == null || leadMinutes == 60) putNull("widget_lead") else put("widget_lead", leadMinutes)
+        }
+    }
+
+    fun updateApp(id: Long, packageName: String?) {
+        update(id) {
+            if (packageName.isNullOrBlank()) putNull("app_package") else put("app_package", packageName)
+        }
+    }
+
+    fun addImages(id: Long, uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        synchronized(lock) {
+            val existing = imagePathsLocked(id).size
+            val database = db.writableDatabase
+            database.beginTransaction()
+            try {
+                var position = existing
+                for (uri in uris) {
+                    if (position >= 9) break
+                    val path = copyImage(uri) ?: continue
+                    val values = ContentValues().apply {
+                        put("todo_id", id)
+                        put("path", path)
+                        put("position", position)
+                    }
+                    database.insert("images", null, values)
+                    position += 1
+                }
+                database.setTransactionSuccessful()
+            } finally {
+                database.endTransaction()
+            }
+            reloadLocked()
+        }
+        notifyListeners()
+    }
+
+    fun removeImage(id: Long, path: String) {
+        synchronized(lock) {
+            db.writableDatabase.delete(
+                "images",
+                "todo_id = ? AND path = ?",
+                arrayOf(id.toString(), path),
+            )
+            File(path).delete()
+            reloadLocked()
+        }
+        notifyListeners()
+    }
+
+    fun delete(id: Long) = deleteAll(listOf(id))
+
+    fun deleteAll(ids: Collection<Long>) {
+        val unique = ids.distinct()
+        if (unique.isEmpty()) return
+        synchronized(lock) {
+            val paths = unique.flatMap { imagePathsLocked(it) }
+            val database = db.writableDatabase
+            database.beginTransaction()
+            try {
+                for (id in unique) {
+                    val args = arrayOf(id.toString())
+                    database.delete("images", "todo_id = ?", args)
+                    database.delete("completions", "todo_id = ?", args)
+                    database.delete("todos", "id = ?", args)
+                }
+                database.setTransactionSuccessful()
+            } finally {
+                database.endTransaction()
+            }
+            paths.forEach { File(it).delete() }
+            reloadLocked()
+        }
+        notifyListeners()
+    }
+
+    fun uncomplete(id: Long, occurrence: String) {
+        synchronized(lock) {
+            db.writableDatabase.delete(
+                "completions",
+                "todo_id = ? AND occurrence = ?",
+                arrayOf(id.toString(), occurrence),
+            )
+            reloadLocked()
+        }
+        notifyListeners()
+    }
+
+    private fun update(id: Long, fill: ContentValues.() -> Unit) {
+        synchronized(lock) {
+            val values = ContentValues().apply(fill)
+            db.writableDatabase.update("todos", values, "id = ?", arrayOf(id.toString()))
+            reloadLocked()
+        }
+        notifyListeners()
+    }
+
+    private fun reloadLocked() {
+        val today = LocalDate.now()
+        val now = LocalTime.now()
+        val nowMinutes = now.hour * 60 + now.minute
+        val raws = loadRawsLocked()
+        val completions = loadCompletionsLocked()
+        val images = loadImagesLocked()
+        val open = ArrayList<TodoItem>()
+        val completed = ArrayList<Pair<Long, TodoItem>>()
+        val upcoming = ArrayList<Pair<LocalDate, TodoItem>>()
+        val history = ArrayList<Pair<Long, HistoryEntry>>()
+
+        for (raw in raws) {
+            val records = completions[raw.id].orEmpty()
+            val doneToday = records.any { it.occurrence == occurrenceKey(raw.repeat, today, raw.weekdays) }
+            val completedAt = records
+                .filter { millisToDate(it.completedAt) == today }
+                .maxOfOrNull { it.completedAt }
+            val draft = raw.draft()
+            val paths = images[raw.id].orEmpty()
+            for (record in records) {
+                history += record.completedAt to HistoryEntry(
+                    item = raw.toItem(today, paths, place = Place.HISTORY),
+                    occurrence = record.occurrence,
+                    completedOn = millisToDate(record.completedAt),
+                )
+            }
+            if (!doneToday && occursOnToday(draft, today)) {
+                open += raw.toItem(today, paths, place = Place.TODAY)
+            } else if (doneToday && completedAt != null) {
+                completed += completedAt to raw.toItem(today, paths, place = Place.TODAY)
+            }
+            val completedThisYear = records.any { it.occurrence == today.year.toString() }
+            val next = upcomingDate(draft, today, completedThisYear, completedToday = doneToday)
+            if (next != null) {
+                upcoming += next to raw.toItem(today, paths, place = Place.UPCOMING, upcomingOn = next)
+            }
+        }
+
+        val sortedOpen = open.sortedByDescending { item -> raws.first { it.id == item.id }.createdAt }
+        _today.value = TodayBundle(
+            date = today,
+            open = sortedOpen,
+            completed = completed.sortedBy { it.first }.map { it.second },
+            widgetOpen = sortedOpen.filter { item ->
+                showsInWidget(item.asDraft(), today, nowMinutes)
+            },
+        )
+        _upcoming.value = UpcomingBundle(
+            date = today,
+            items = upcoming.sortedWith(compareBy({ it.first }, { it.second.id })).map { it.second },
+        )
+        _history.value = HistoryBundle(
+            date = today,
+            entries = history.sortedByDescending { it.first }.map { it.second },
+        )
+    }
+
+    private fun findLocked(id: Long): RawTodo? = loadRawsLocked().firstOrNull { it.id == id }
+
+    private fun hasCompletionLocked(id: Long, occurrence: String): Boolean {
+        db.readableDatabase.query(
+            "completions",
+            arrayOf("todo_id"),
+            "todo_id = ? AND occurrence = ?",
+            arrayOf(id.toString(), occurrence),
+            null,
+            null,
+            null,
+        ).use { return it.moveToFirst() }
+    }
+
+    private fun loadRawsLocked(): List<RawTodo> {
+        val items = ArrayList<RawTodo>()
+        db.readableDatabase.query(
+            "todos",
+            arrayOf(
+                "id", "title", "notes", "repeat", "due_date", "month", "day",
+                "created_at", "minutes", "category", "weekdays", "app_package", "widget_lead",
+            ),
+            null,
+            null,
+            null,
+            null,
+            "created_at DESC",
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                items += RawTodo(
+                    id = cursor.getLong(0),
+                    title = cursor.getString(1),
+                    notes = cursor.getString(2),
+                    repeat = Repeat.valueOf(cursor.getString(3)),
+                    dueDate = cursor.getString(4)?.let(LocalDate::parse),
+                    month = cursor.takeInt(5),
+                    day = cursor.takeInt(6),
+                    createdAt = cursor.getLong(7),
+                    minutes = cursor.takeInt(8),
+                    category = cursor.getString(9)?.let { name ->
+                        Category.entries.firstOrNull { it.name == name }
+                    },
+                    weekdays = cursor.takeInt(10),
+                    appPackage = cursor.getString(11),
+                    widgetLeadMinutes = cursor.takeInt(12),
+                )
+            }
+        }
+        return items
+    }
+
+    private fun loadCompletionsLocked(): Map<Long, List<CompletionRecord>> {
+        val map = HashMap<Long, MutableList<CompletionRecord>>()
+        db.readableDatabase.query(
+            "completions",
+            arrayOf("todo_id", "occurrence", "completed_at"),
+            null,
+            null,
+            null,
+            null,
+            null,
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val id = cursor.getLong(0)
+                map.getOrPut(id) { ArrayList() } += CompletionRecord(cursor.getString(1), cursor.getLong(2))
+            }
+        }
+        return map
+    }
+
+    private fun loadImagesLocked(): Map<Long, List<String>> {
+        val map = HashMap<Long, MutableList<Pair<Int, String>>>()
+        db.readableDatabase.query(
+            "images",
+            arrayOf("todo_id", "path", "position"),
+            null,
+            null,
+            null,
+            null,
+            "position ASC",
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                map.getOrPut(cursor.getLong(0)) { ArrayList() } += cursor.getInt(2) to cursor.getString(1)
+            }
+        }
+        return map.mapValues { (_, pairs) -> pairs.sortedBy { it.first }.map { it.second } }
+    }
+
+    private fun imagePathsLocked(id: Long): List<String> = loadImagesLocked()[id].orEmpty()
+
+    private fun copyImage(uri: Uri): String? {
+        val directory = File(appContext.filesDir, "images").apply { mkdirs() }
+        val mime = appContext.contentResolver.getType(uri)
+        val extension = when (mime) {
+            "image/png" -> "png"
+            "image/webp" -> "webp"
+            "image/gif" -> "gif"
+            else -> "jpg"
+        }
+        val destination = File(directory, "${UUID.randomUUID()}.$extension")
+        return try {
+            appContext.contentResolver.openInputStream(uri)?.use { input ->
+                destination.outputStream().use { output -> input.copyTo(output) }
+            } ?: return null
+            destination.absolutePath
+        } catch (_: Exception) {
+            destination.delete()
+            null
+        }
+    }
+
+    private fun millisToDate(millis: Long): LocalDate {
+        return Instant.ofEpochMilli(millis).atZone(zone).toLocalDate()
+    }
+
+    private fun notifyListeners() {
+        val snapshot = synchronized(listeners) { listeners.toList() }
+        mainHandler.post {
+            snapshot.forEach { it() }
+        }
+    }
+
+    private data class CompletionRecord(val occurrence: String, val completedAt: Long)
+
+    private enum class Place { TODAY, UPCOMING, HISTORY }
+
+    private data class RawTodo(
+        val id: Long,
+        val title: String,
+        val notes: String,
+        val repeat: Repeat,
+        val dueDate: LocalDate?,
+        val month: Int?,
+        val day: Int?,
+        val createdAt: Long,
+        val minutes: Int?,
+        val category: Category?,
+        val weekdays: Int?,
+        val appPackage: String?,
+        val widgetLeadMinutes: Int?,
+    ) {
+        fun draft() = Draft(title, repeat, dueDate, month, day, minutes, category, weekdays, widgetLeadMinutes)
+
+        fun toItem(
+            today: LocalDate,
+            imagePaths: List<String>,
+            place: Place,
+            upcomingOn: LocalDate? = null,
+        ): TodoItem {
+            val base = when (repeat) {
+                Repeat.DAILY -> if (place == Place.UPCOMING && upcomingOn != null) {
+                    "每天 · ${shortDate(upcomingOn, today)}"
+                } else {
+                    "每天"
+                }
+                Repeat.WEEKLY -> {
+                    val label = weekdaysLabel(weekdays ?: 0)
+                    if (place == Place.UPCOMING && upcomingOn != null) {
+                        "$label · ${shortDate(upcomingOn, today)}"
+                    } else {
+                        label
+                    }
+                }
+                Repeat.YEARLY -> if (place == Place.UPCOMING && upcomingOn != null) {
+                    "每年 · ${fullDate(upcomingOn, today)}"
+                } else {
+                    "每年"
+                }
+                Repeat.ONCE -> when (place) {
+                    Place.TODAY -> dueDate?.takeIf { it != today }?.let { shortDate(it, today) }
+                    Place.UPCOMING -> upcomingOn?.let { if (it == today) "今天" else fullDate(it, today) }
+                    Place.HISTORY -> null
+                }
+            }
+            val timeLabel = minutes?.let(::clockLabel)
+            val subtitle = listOfNotNull(base, category?.label, timeLabel).joinToString(" · ").ifBlank { null }
+            return TodoItem(
+                id, title, notes, repeat, dueDate, month, day, subtitle, imagePaths, minutes, category, timeLabel,
+                weekdays, appPackage, widgetLeadMinutes,
+                scheduleOn = if (place == Place.UPCOMING) upcomingOn else null,
+            )
+        }
+    }
+}
+
+private fun android.database.Cursor.takeInt(index: Int): Int? {
+    return if (isNull(index)) null else getInt(index)
+}
+
