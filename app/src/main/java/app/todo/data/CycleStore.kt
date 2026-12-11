@@ -8,6 +8,7 @@ import android.os.Looper
 import app.todo.model.CycleSettings
 import app.todo.model.PeriodSpan
 import java.time.LocalDate
+import java.util.concurrent.Executors
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -16,10 +17,29 @@ class CycleStore(context: Context) {
     private val db = TodoDatabase(context.applicationContext)
     private val prefs = context.applicationContext.getSharedPreferences("cycle", Context.MODE_PRIVATE)
     private val lock = Any()
+    private val ioExecutor = Executors.newSingleThreadExecutor {
+        Thread(it, "cycle-store").apply { isDaemon = true }
+    }
     private val mainHandler = Handler(Looper.getMainLooper())
     private val listeners = linkedSetOf<() -> Unit>()
-    private val _periods = MutableStateFlow(load())
+    private val _loaded = MutableStateFlow(false)
+    val loaded: StateFlow<Boolean> = _loaded.asStateFlow()
+    private val _periods = MutableStateFlow<List<PeriodSpan>>(emptyList())
     val periods: StateFlow<List<PeriodSpan>> = _periods.asStateFlow()
+
+    init {
+        ioExecutor.execute { ensureLoadedLocked() }
+    }
+
+    fun periodsSnapshot(): List<PeriodSpan> = ensureLoadedLocked()
+
+    private fun ensureLoadedLocked(): List<PeriodSpan> = synchronized(lock) {
+        if (!_loaded.value) {
+            _periods.value = load()
+            _loaded.value = true
+        }
+        _periods.value
+    }
 
     fun addListener(listener: () -> Unit) {
         synchronized(listeners) { listeners.add(listener) }
@@ -46,25 +66,28 @@ class CycleStore(context: Context) {
 
     fun replace(spans: List<PeriodSpan>) {
         val sorted = spans.sortedBy { it.start }
-        synchronized(lock) {
-            val database = db.writableDatabase
-            database.beginTransaction()
-            try {
-                database.delete("periods", null, null)
-                sorted.forEach { span ->
-                    val values = ContentValues().apply {
-                        put("start_date", span.start.toString())
-                        if (span.end == null) putNull("end_date") else put("end_date", span.end.toString())
+        _periods.value = sorted
+        ioExecutor.execute {
+            synchronized(lock) {
+                _loaded.value = true
+                val database = db.writableDatabase
+                database.beginTransaction()
+                try {
+                    database.delete("periods", null, null)
+                    sorted.forEach { span ->
+                        val values = ContentValues().apply {
+                            put("start_date", span.start.toString())
+                            if (span.end == null) putNull("end_date") else put("end_date", span.end.toString())
+                        }
+                        database.insert("periods", null, values)
                     }
-                    database.insert("periods", null, values)
+                    database.setTransactionSuccessful()
+                } finally {
+                    database.endTransaction()
                 }
-                database.setTransactionSuccessful()
-                _periods.value = sorted
-            } finally {
-                database.endTransaction()
             }
+            notifyListeners()
         }
-        notifyListeners()
     }
 
     private fun load(): List<PeriodSpan> {

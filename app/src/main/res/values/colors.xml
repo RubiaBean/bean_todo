@@ -3,9 +3,13 @@
     <color name="widget_bg">#F2FFFFFF</color>
     <color name="widget_title">#FF000000</color>
     <color name="widget_secondary">#FF636366</color>
-    <color name="widget_count">#FFB86E00</color>
+    <color name="widget_count">#FF0066CC</color>
     <color name="widget_check">#FF636366</color>
-    <color name="widget_tab">#26B86E00</color>
+    <color name="widget_tab">#1A007AFF</color>
+    <color name="widget_overdue">#FFFF3B30</color>
+    <color name="widget_time_bg">#12000000</color>
+    <color name="widget_time_text">#FF636366</color>
+    <color name="widget_overdue_bg">#1AFF3B30</color>
     <color name="window_bg">#FFF2F2F7</color>
     <color name="ic_bg">#FFACBBDD</color>
 </resources>

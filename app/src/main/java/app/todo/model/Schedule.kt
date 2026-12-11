@@ -160,16 +160,72 @@ fun widgetLeadLabel(leadMinutes: Int?): String = when (val minutes = leadMinutes
     else -> "提前 ${minutes / 60} 小时"
 }
 
-fun widgetFit(heightDp: Int, itemCount: Int, maxRows: Int = 8): Pair<Int, Int> {
+fun widgetFit(
+    heightDp: Int,
+    itemCount: Int,
+    maxRows: Int = 8,
+    hasTabs: Boolean = true,
+): Pair<Int, Int> {
     if (itemCount <= 0) return 0 to 0
+    val headerDp = if (hasTabs) 68 else 40
     val capacity = if (heightDp <= 0) {
         3
     } else {
-        ((heightDp - 68) / 32).coerceIn(1, maxRows)
+        ((heightDp - headerDp) / 32).coerceIn(1, maxRows)
     }
     if (itemCount <= capacity) return itemCount to 0
     val shown = (capacity - 1).coerceAtLeast(0)
     return shown to (itemCount - shown)
+}
+
+data class WidgetFit(val shown: Int, val extra: Int, val showMoreRow: Boolean)
+
+fun widgetFitRows(
+    heightDp: Int,
+    rowHeightsDp: List<Int>,
+    maxRows: Int = 8,
+    hasTabs: Boolean = true,
+    lastRowSavingsDp: Int = 0,
+    extraHeaderDp: Int = 0,
+): WidgetFit {
+    if (rowHeightsDp.isEmpty()) return WidgetFit(0, 0, false)
+    val headerDp = (if (hasTabs) 63 else 38) + extraHeaderDp
+    val moreDp = 24
+    val available = if (heightDp <= 0) 108 else (heightDp - headerDp).coerceAtLeast(0)
+    if (rowHeightsDp.size == 1) return WidgetFit(1, 0, false)
+    val limit = minOf(rowHeightsDp.size, maxRows)
+    var used = 0
+    var shown = 0
+    for (i in 0 until limit) {
+        val h = rowHeightsDp[i]
+        if (shown > 0 && used + h - lastRowSavingsDp > available) break
+        used += h
+        shown++
+    }
+    val extra = rowHeightsDp.size - shown
+    if (extra <= 0) return WidgetFit(shown, 0, false)
+    val usedHeight = (used - lastRowSavingsDp).coerceAtLeast(0)
+    val showMoreRow = available - usedHeight >= moreDp
+    return WidgetFit(shown, extra, showMoreRow)
+}
+
+fun widgetTitleMaxWidthDp(
+    widgetWidthDp: Int,
+    hasMascotPad: Boolean,
+    badgeText: String?,
+    extraWidthMarginDp: Int = 0,
+    fontScale: Float = 1f,
+): Int {
+    val effectiveWidth = if (widgetWidthDp > 0) widgetWidthDp else 240
+    val mascotPad = if (hasMascotPad) 52 else 0
+    val avail = (effectiveWidth - 28 - mascotPad - 28 - 4 - extraWidthMarginDp).coerceAtLeast(60)
+    if (badgeText == null) return avail
+    var textWidth = 0
+    for (ch in badgeText) textWidth += if (ch.code > 0x7F) 11 else 6
+    val scale = fontScale.coerceIn(1f, 1.35f)
+    val scaledTextWidth = if (scale == 1f) textWidth else kotlin.math.ceil(textWidth * scale).toInt()
+    val badgeTotal = scaledTextWidth + 18
+    return (avail - badgeTotal).coerceAtLeast(52)
 }
 
 fun clampedDate(year: Int, month: Int, day: Int): LocalDate {
@@ -302,6 +358,16 @@ fun availableMoves(now: LocalTime): List<OnceMove> = buildList {
     add(OnceMove.NEXT_WEEK)
 }
 
+fun availableMovesFor(
+    now: LocalTime,
+    today: LocalDate,
+    currentDue: LocalDate?,
+    currentMinutes: Int?,
+): List<OnceMove> = availableMoves(now).filter { move ->
+    val (targetDue, targetMinutes) = moveTarget(today, move)
+    !(targetDue == currentDue && (targetMinutes == null || targetMinutes == currentMinutes))
+}
+
 fun moveTarget(today: LocalDate, move: OnceMove): Pair<LocalDate, Int?> = when (move) {
     OnceMove.TONIGHT -> today to 20 * 60
     OnceMove.TOMORROW -> today.plusDays(1) to null
@@ -373,8 +439,58 @@ fun nextReminder(
     }
 }
 
-fun matchesQuery(title: String, notes: String, query: String): Boolean {
+fun nextUncompletedReminder(
+    draft: Draft,
+    today: LocalDate,
+    nowMinutes: Int,
+    completedOccurrences: Set<String>,
+): LocalDateTime? {
+    val periodDone = occurrenceKey(draft.repeat, today, draft.weekdays) in completedOccurrences
+    val yearDone = today.year.toString() in completedOccurrences
+    val initial = nextReminder(draft, today, nowMinutes, periodDone, yearDone) ?: return null
+    if (completedOccurrences.isEmpty()) return initial
+    var date = initial.toLocalDate()
+    when (draft.repeat) {
+        Repeat.ONCE -> if ("once" in completedOccurrences) return null
+        Repeat.DAILY -> {
+            var steps = 0
+            while (steps < 366 && date.toString() in completedOccurrences) {
+                date = date.plusDays(1)
+                steps++
+            }
+        }
+        Repeat.WEEKLY -> {
+            val mask = draft.weekdays?.takeIf { it != 0 }
+            var steps = 0
+            if (mask != null) {
+                while (steps < 52 && date.toString() in completedOccurrences) {
+                    date = nextWeekday(date, mask, includeToday = false) ?: return null
+                    steps++
+                }
+            } else {
+                while (steps < 52 && weekKey(date) in completedOccurrences) {
+                    date = nextWeekStart(date)
+                    steps++
+                }
+            }
+        }
+        Repeat.YEARLY -> {
+            val month = draft.month ?: return initial
+            val day = draft.day ?: return initial
+            var steps = 0
+            while (steps < 10 && date.year.toString() in completedOccurrences) {
+                date = clampedDate(date.year + 1, month, day)
+                steps++
+            }
+        }
+    }
+    return date.atTime(initial.toLocalTime())
+}
+
+fun matchesQuery(title: String, notes: String, query: String, categoryLabel: String? = null): Boolean {
     val text = query.trim()
     if (text.isEmpty()) return false
-    return title.contains(text, ignoreCase = true) || notes.contains(text, ignoreCase = true)
+    return title.contains(text, ignoreCase = true) ||
+        notes.contains(text, ignoreCase = true) ||
+        categoryLabel?.contains(text, ignoreCase = true) == true
 }

@@ -1,6 +1,8 @@
 package app.todo
 
 import android.content.Intent
+import android.content.res.Configuration
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -14,20 +16,56 @@ import app.todo.ui.TodoViewModel
 
 class MainActivity : ComponentActivity() {
     private val model: TodoViewModel by viewModels()
-    private val askNotification = registerForActivityResult(RequestPermission()) { }
+    private var lastNightModeMask: Int = -1
+    private val askNotification = registerForActivityResult(RequestPermission()) {
+        model.refreshNotifyStatus(this)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
         )
-        super.onCreate(savedInstanceState)
-        model.onNeedsNotify = { NotifyGate.advance(this, askNotification) }
-        consumeShare(intent)
-        consumeToday(intent)
-        consumeCycle(intent)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+        }
+        lastNightModeMask = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        model.onNeedsNotify = { model.checkNotifyOnAction(this) }
+        model.onRequestNotificationPermission = {
+            if (Build.VERSION.SDK_INT >= 33) {
+                askNotification.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+        model.onOpenExactAlarmSettings = { NotifyGate.openExactAlarmSettings(this) }
+        model.onOpenBackgroundSettings = { NotifyGate.openBackgroundSettings(this) }
+        if (savedInstanceState == null) {
+            consumeShare(intent)
+            consumeToday(intent)
+            consumeCycle(intent)
+            consumeOpenTodo(intent)
+            consumeFocusInput(intent)
+        }
         setContent {
             TodoRoot(model)
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        val nightMask = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        if (nightMask != lastNightModeMask) {
+            lastNightModeMask = nightMask
+            (application as TodoApp).refreshWidgets()
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val nightMask = newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        if (nightMask != lastNightModeMask) {
+            lastNightModeMask = nightMask
+            (application as TodoApp).refreshWidgets()
         }
     }
 
@@ -37,15 +75,25 @@ class MainActivity : ComponentActivity() {
         consumeShare(intent)
         consumeToday(intent)
         consumeCycle(intent)
+        consumeOpenTodo(intent)
+        consumeFocusInput(intent)
     }
 
     override fun onResume() {
         super.onResume()
         val app = application as TodoApp
-        app.store.refresh()
-        if (app.store.hasTimed() || app.cycle.periods.value.isNotEmpty()) {
-            NotifyGate.advance(this, askNotification)
+        app.store.refreshIfTickChanged()
+        model.refreshNotifyStatus(this)
+    }
+
+    override fun onDestroy() {
+        if (isFinishing) {
+            model.onNeedsNotify = null
+            model.onRequestNotificationPermission = null
+            model.onOpenExactAlarmSettings = null
+            model.onOpenBackgroundSettings = null
         }
+        super.onDestroy()
     }
 
     private fun consumeShare(intent: Intent?) {
@@ -73,8 +121,25 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
     }
 
+    private fun consumeOpenTodo(intent: Intent?) {
+        val id = intent?.getLongExtra(EXTRA_OPEN_TODO_ID, -1L) ?: -1L
+        if (id < 0L) return
+        model.openDetailFromNotification(id)
+        intent?.removeExtra(EXTRA_OPEN_TODO_ID)
+        setIntent(intent)
+    }
+
+    private fun consumeFocusInput(intent: Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_FOCUS_INPUT, false) != true) return
+        model.openQuickInput()
+        intent.removeExtra(EXTRA_FOCUS_INPUT)
+        setIntent(intent)
+    }
+
     companion object {
         const val EXTRA_OPEN_TODAY = "open_today"
         const val EXTRA_OPEN_CYCLE = "open_cycle"
+        const val EXTRA_OPEN_TODO_ID = "open_todo_id"
+        const val EXTRA_FOCUS_INPUT = "focus_input"
     }
 }

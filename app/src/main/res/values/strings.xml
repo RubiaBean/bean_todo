@@ -2,4 +2,6 @@
 <resources>
     <string name="app_name">绿豆干活了</string>
     <string name="widget_name">今天</string>
+    <string name="widget_desc">在桌面查看和勾选今天的待办</string>
+    <string name="widget_add">新建待办</string>
 </resources>

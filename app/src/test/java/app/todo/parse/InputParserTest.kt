@@ -256,10 +256,87 @@ class InputParserTest {
     @Test
     fun marksColorOnlyTheRecognizedParts() {
         assertEquals(listOf("明天", "8点"), slices("明天8点开会"))
+        assertEquals(listOf("今晚", "8点"), slices("今晚8点开会"))
         assertEquals(listOf("每年1月2号"), slices("每年1月2号回家"))
         assertEquals(listOf("每周一", "游戏"), slices("每周一游戏"))
         assertEquals(listOf("下午3点半", "生活"), slices("下午3点半生活"))
         assertEquals(listOf("周一"), slices("周一记得带垃圾袋"))
+    }
+
+    @Test
+    fun timeOnlyOnceDefaultsToTodayAndShortPeriodsResolve() {
+        val eight = InputParser.parse("8点开会", monday, Repeat.ONCE)
+        assertEquals(monday, eight?.dueDate)
+        assertEquals(8 * 60, eight?.minutes)
+        assertEquals("开会", eight?.title)
+
+        val afternoon = InputParser.parse("下午3点半开会", monday, Repeat.ONCE)
+        assertEquals(monday, afternoon?.dueDate)
+        assertEquals(15 * 60 + 30, afternoon?.minutes)
+
+        val clock = InputParser.parse("14:30开会", monday, Repeat.ONCE)
+        assertEquals(monday, clock?.dueDate)
+        assertEquals(14 * 60 + 30, clock?.minutes)
+
+        val bareClock = InputParser.parse("8点", monday, Repeat.ONCE)
+        assertEquals(monday, bareClock?.dueDate)
+        assertEquals("8:00", bareClock?.title)
+
+        val daily = InputParser.parse("8点吃药", monday, Repeat.DAILY)
+        assertEquals(Repeat.DAILY, daily?.repeat)
+        assertNull(daily?.dueDate)
+
+        val tonight = InputParser.parse("今晚8点开会", monday, Repeat.ONCE)
+        assertEquals(monday, tonight?.dueDate)
+        assertEquals(20 * 60, tonight?.minutes)
+        assertEquals("开会", tonight?.title)
+
+        val tomorrowMorning = InputParser.parse("明早7点半跑步", monday, Repeat.ONCE)
+        assertEquals(monday.plusDays(1), tomorrowMorning?.dueDate)
+        assertEquals(7 * 60 + 30, tomorrowMorning?.minutes)
+        assertEquals("跑步", tomorrowMorning?.title)
+
+        val tomorrowNightClock = InputParser.parse("明晚20:30开会", monday, Repeat.ONCE)
+        assertEquals(monday.plusDays(1), tomorrowNightClock?.dueDate)
+        assertEquals(20 * 60 + 30, tomorrowNightClock?.minutes)
+        assertEquals("开会", tomorrowNightClock?.title)
+    }
+
+    @Test
+    fun periodPrefixedClocksBarePeriodsAndZeroMinutes() {
+        val afternoonClock = InputParser.parse("下午3:30开会", monday, Repeat.ONCE)
+        assertEquals(monday, afternoonClock?.dueDate)
+        assertEquals(15 * 60 + 30, afternoonClock?.minutes)
+        assertEquals("开会", afternoonClock?.title)
+
+        val tonightClock = InputParser.parse("今晚8:30开会", monday, Repeat.ONCE)
+        assertEquals(monday, tonightClock?.dueDate)
+        assertEquals(20 * 60 + 30, tonightClock?.minutes)
+        assertEquals("开会", tonightClock?.title)
+
+        val zeroMinute = InputParser.parse("八点零五分开会", monday, Repeat.ONCE)
+        assertEquals(monday, zeroMinute?.dueDate)
+        assertEquals(8 * 60 + 5, zeroMinute?.minutes)
+        assertEquals("开会", zeroMinute?.title)
+
+        val tomorrowEvening = InputParser.parse("明晚开会", monday, Repeat.ONCE)
+        assertEquals(monday.plusDays(1), tomorrowEvening?.dueDate)
+        assertNull(tomorrowEvening?.minutes)
+        assertEquals("开会", tomorrowEvening?.title)
+
+        val tomorrowMorningBare = InputParser.parse("明早去体检", monday, Repeat.ONCE)
+        assertEquals(monday.plusDays(1), tomorrowMorningBare?.dueDate)
+        assertNull(tomorrowMorningBare?.minutes)
+        assertEquals("去体检", tomorrowMorningBare?.title)
+
+        val tonightBare = InputParser.parse("今晚散步", monday, Repeat.ONCE)
+        assertEquals(monday, tonightBare?.dueDate)
+        assertNull(tonightBare?.minutes)
+        assertEquals("散步", tonightBare?.title)
+
+        assertEquals(listOf("下午3:30"), slices("下午3:30开会"))
+        assertEquals(listOf("今晚", "8:30"), slices("今晚8:30开会"))
+        assertEquals(listOf("明晚"), slices("明晚开会"))
     }
 
     private fun slices(text: String) = InputParser.marks(text).map { text.substring(it) }

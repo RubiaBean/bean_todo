@@ -1,8 +1,11 @@
 package app.todo.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,7 +15,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -21,17 +26,28 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TransformedText
@@ -43,6 +59,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.todo.data.HistoryBundle
 import app.todo.data.TodoItem
 import app.todo.data.UpcomingBundle
+import app.todo.model.Category
 import app.todo.model.Repeat
 import app.todo.model.cycleHomeLabel
 import app.todo.model.fullDate
@@ -51,95 +68,239 @@ import app.todo.model.projectCycle
 import app.todo.model.todayGroups
 import app.todo.parse.InputParser
 import java.time.LocalDate
+import kotlinx.coroutines.delay
 
 @Composable
 fun TodayScreen(model: TodoViewModel) {
+    val todoLoaded by model.todoLoaded.collectAsStateWithLifecycle()
     val today by model.today.collectAsStateWithLifecycle()
     val upcoming by model.upcoming.collectAsStateWithLifecycle()
     val history by model.history.collectAsStateWithLifecycle()
     val periods by model.periods.collectAsStateWithLifecycle()
     val cycleLabel = cycleHomeLabel(projectCycle(periods, model.cycleSettings, today.date))
     val searching = model.query.isNotBlank()
+    val allToday = today.open + today.completed
+    val availableCategories = Category.entries.filter { cat -> allToday.any { it.category == cat } }
+    LaunchedEffect(todoLoaded, availableCategories, model.selectedCategory) {
+        if (todoLoaded && model.selectedCategory != null && model.selectedCategory !in availableCategories) {
+            model.selectedCategory = null
+        }
+    }
+    val selectedCategory = model.selectedCategory
+    val filteredOpen = if (selectedCategory == null) today.open else today.open.filter { it.category == selectedCategory }
+    val filteredCompleted = if (selectedCategory == null) today.completed else today.completed.filter { it.category == selectedCategory }
     val results = if (searching) searchGroups(model.query, today.open, today.completed, upcoming, history) else emptyList()
     val visibleCompleted = if (model.completedExpanded) {
-        today.completed
+        filteredCompleted
     } else {
-        today.completed.filter { it.id == model.pinnedCompletedId }
+        filteredCompleted.filter { it.id == model.pinnedCompletedId }
     }
+    var confirmClear by rememberSaveable { mutableStateOf(false) }
+
+    BackHandler(enabled = searching) {
+        model.query = ""
+    }
+
     Column(Modifier.fillMaxSize()) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 20.dp, end = 12.dp, top = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .padding(start = 20.dp, end = 12.dp, top = 6.dp),
         ) {
-            Column(Modifier.weight(1f)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Text(
                     text = "今天",
                     style = MaterialTheme.typography.headlineLarge,
                     color = MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.weight(1f),
                 )
-                Text(
-                    text = fullDate(today.date),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 15.sp,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
-                Text(
-                    text = cycleLabel,
-                    color = if (periods.isEmpty()) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        periodInk(isSystemInDarkTheme())
-                    },
-                    fontSize = 17.sp,
-                    modifier = Modifier
-                        .padding(top = 2.dp)
-                        .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable(onClick = model::openCycle)
-                        .padding(vertical = 12.dp),
-                )
+                TopAction(label = "历史", onClick = model::openHistory)
+                TopAction(label = "稍后", onClick = model::openUpcoming)
             }
             Text(
-                text = "历史",
-                color = MaterialTheme.colorScheme.primary,
-                fontSize = 17.sp,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(onClick = model::openHistory)
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                text = fullDate(today.date),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 15.sp,
+                modifier = Modifier.padding(top = 2.dp),
             )
-            Text(
-                text = "稍后",
-                color = MaterialTheme.colorScheme.primary,
-                fontSize = 17.sp,
+            val cycleTint = if (periods.isEmpty()) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                periodInk(isSystemInDarkTheme())
+            }
+            Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(onClick = model::openUpcoming)
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
-            )
+                    .padding(top = 2.dp)
+                    .heightIn(min = 44.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(onClick = model::openCycle),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(MaterialTheme.colorScheme.surface)
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(cycleTint),
+                    )
+                    Text(
+                        text = cycleLabel,
+                        color = cycleTint,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(start = 7.dp, end = 6.dp),
+                    )
+                    ChevronRight(
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        width = 6.dp,
+                        height = 10.dp,
+                    )
+                }
+            }
         }
         SearchField(text = model.query, onText = { model.query = it })
+        if (!searching && availableCategories.isNotEmpty()) {
+            CategoryFilterRow(
+                categories = availableCategories,
+                selected = selectedCategory,
+                onSelect = { model.selectedCategory = it },
+            )
+        }
         BoxList(
             modifier = Modifier.weight(1f),
-            empty = if (searching) results.isEmpty() else today.open.isEmpty() && today.completed.isEmpty(),
-            emptyText = if (searching) "没有找到" else "今天还没有待办",
-            finished = !searching && today.open.isEmpty() && today.completed.isNotEmpty(),
+            empty = if (searching) results.isEmpty() else todoLoaded && filteredOpen.isEmpty() && filteredCompleted.isEmpty(),
+            emptyText = when {
+                searching -> "没有找到匹配的内容"
+                selectedCategory != null -> "今天没有${selectedCategory.label}待办"
+                else -> "今天还没有待办"
+            },
+            emptyHint = if (searching || selectedCategory != null) null else "在下方输入，例如「明天8点开会」",
+            finished = !searching && todoLoaded && filteredOpen.isEmpty() && filteredCompleted.isNotEmpty(),
         ) {
             if (searching) {
                 SearchResults(model, today.date, results)
             } else {
-                TodayCards(model, today.open, today.completed, today.date, visibleCompleted)
+                TodayCards(
+                    model = model,
+                    open = filteredOpen,
+                    completed = filteredCompleted,
+                    date = today.date,
+                    visibleCompleted = visibleCompleted,
+                    onRequestClear = { confirmClear = true },
+                )
             }
+        }
+        model.undo?.let { activeUndo ->
+            UndoBanner(
+                message = activeUndo.label,
+                onUndo = model::performUndo,
+                onDismiss = model::commitUndo,
+            )
         }
         InputBar(
             text = model.draft,
-            onText = { model.draft = it },
+            onText = {
+                model.draft = it
+                if (model.notice != null) model.clearNotice()
+            },
             chip = model.chip,
             onChip = { model.chip = it },
             notice = model.notice,
+            focusTick = model.focusInputTick,
+            onDismissNotice = model::clearNotice,
             onSubmit = { model.add(model.draft, model.chip) },
+        )
+    }
+
+    if (confirmClear) {
+        val count = today.open.size + today.completed.size
+        ConfirmDialog(
+            title = "清除今天的待办？",
+            message = "这会删除今天列表里的 $count 项待办，不能恢复。",
+            confirmLabel = "清除",
+            onConfirm = {
+                confirmClear = false
+                model.clearToday()
+            },
+            onDismiss = { confirmClear = false },
+        )
+    }
+}
+
+@Composable
+private fun CategoryFilterRow(
+    categories: List<Category>,
+    selected: Category?,
+    onSelect: (Category?) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        FilterChipPill(
+            label = "全部",
+            active = selected == null,
+            onClick = { onSelect(null) },
+        )
+        categories.forEach { category ->
+            FilterChipPill(
+                label = category.label,
+                active = selected == category,
+                onClick = { onSelect(if (selected == category) null else category) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun FilterChipPill(label: String, active: Boolean, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .heightIn(min = 32.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(
+                if (active) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.surface,
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            fontSize = 13.sp,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+            color = if (active) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun TopAction(label: String, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            color = MaterialTheme.colorScheme.primary,
+            fontSize = 17.sp,
         )
     }
 }
@@ -151,6 +312,7 @@ private fun TodayCards(
     completed: List<TodoItem>,
     date: LocalDate,
     visibleCompleted: List<TodoItem>,
+    onRequestClear: () -> Unit,
 ) {
     if (open.isEmpty() && completed.isEmpty()) return
     val openGroups = todayGroups(open.map { it.minutes }).map { group ->
@@ -162,7 +324,7 @@ private fun TodayCards(
         InsetCard {
             CompletedBlock(model, completed, visibleCompleted, revealedId) { revealedId = it }
             Hairline()
-            ClearRow("清除今天", model::clearToday)
+            ClearRow("清除今天", onRequestClear)
         }
         return
     }
@@ -176,13 +338,16 @@ private fun TodayCards(
                 done = false,
                 revealedId = revealedId,
                 onReveal = { revealedId = it },
-                onToggle = { model.toggle(it.id) },
+                onToggle = {
+                    revealedId = null
+                    model.toggle(it.id)
+                },
                 onOpen = { item -> openRow(revealedId, item.id, { revealedId = it }, model) },
                 onDelete = {
                     revealedId = null
-                    model.delete(it.id)
+                    model.deleteWithUndo(it.id, it.title)
                 },
-                extraActions = { onceActions(it, model) },
+                extraActions = { onceActions(it, model, today = date) },
                 overdueOn = date,
             )
             if (plain && index == openGroups.lastIndex) {
@@ -191,7 +356,7 @@ private fun TodayCards(
                     CompletedBlock(model, completed, visibleCompleted, revealedId) { revealedId = it }
                 }
                 Hairline()
-                ClearRow("清除今天", model::clearToday)
+                ClearRow("清除今天", onRequestClear)
             }
         }
     }
@@ -201,7 +366,7 @@ private fun TodayCards(
                 CompletedBlock(model, completed, visibleCompleted, revealedId) { revealedId = it }
                 Hairline()
             }
-            ClearRow("清除今天", model::clearToday)
+            ClearRow("清除今天", onRequestClear)
         }
     }
 }
@@ -238,11 +403,14 @@ private fun CompletedBlock(
         done = true,
         revealedId = revealedId,
         onReveal = onReveal,
-        onToggle = { model.toggle(it.id) },
+        onToggle = {
+            onReveal(null)
+            model.toggle(it.id)
+        },
         onOpen = { item -> openRow(revealedId, item.id, onReveal, model) },
         onDelete = {
             onReveal(null)
-            model.delete(it.id)
+            model.deleteWithUndo(it.id, it.title)
         },
         animateCheck = { it.id == model.pinnedCompletedId },
         leadingDivider = true,
@@ -255,21 +423,31 @@ private fun BoxList(
     empty: Boolean,
     finished: Boolean,
     emptyText: String = "今天还没有待办",
+    emptyHint: String? = null,
     content: @Composable () -> Unit,
 ) {
     Column(
         modifier
             .fillMaxWidth()
             .verticalScroll(rememberScrollState())
-            .padding(top = 16.dp, bottom = 12.dp),
+            .padding(top = 12.dp, bottom = 12.dp),
     ) {
         when {
-            empty -> Text(
-                text = emptyText,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 17.sp,
-                modifier = Modifier.padding(start = 20.dp, top = 28.dp),
-            )
+            empty -> Column(Modifier.padding(horizontal = 20.dp, vertical = 28.dp)) {
+                Text(
+                    text = emptyText,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 17.sp,
+                )
+                if (emptyHint != null) {
+                    Text(
+                        text = emptyHint,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
+                }
+            }
             finished -> Text(
                 text = "都做完了",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -288,47 +466,110 @@ private fun InputBar(
     chip: Repeat,
     onChip: (Repeat) -> Unit,
     notice: String?,
+    focusTick: Int,
+    onDismissNotice: () -> Unit,
     onSubmit: () -> Unit,
 ) {
-    Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-        if (notice != null) {
-            Text(
-                text = notice,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 13.sp,
-                modifier = Modifier.padding(bottom = 8.dp, start = 4.dp),
+    val focusRequester = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
+    var handledTick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(focusTick, windowFocused) {
+        if (focusTick > handledTick && windowFocused) {
+            handledTick = focusTick
+            delay(80)
+            runCatching { focusRequester.requestFocus() }
+            keyboard?.show()
+        }
+    }
+    Column(Modifier.fillMaxWidth()) {
+        Hairline(startPadding = 0.dp)
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+            if (notice != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(MaterialTheme.colorScheme.surface)
+                        .clickable(onClick = onDismissNotice)
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = notice,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontSize = 13.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = "知道了",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 12.sp,
+                    )
+                }
+            }
+            Segmented(selected = chip, onSelect = onChip)
+            Spacer(Modifier.height(8.dp))
+            BasicTextField(
+                value = text,
+                onValueChange = onText,
+                singleLine = true,
+                textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = 17.sp),
+                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { onSubmit() }),
+                visualTransformation = highlight(text, MaterialTheme.colorScheme.primary),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(focusRequester),
+                decorationBox = { inner ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.surface)
+                            .padding(start = 14.dp, end = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(vertical = 12.dp),
+                        ) {
+                            if (text.isEmpty()) {
+                                Text(
+                                    text = hintFor(chip),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = 17.sp,
+                                )
+                            }
+                            inner()
+                        }
+                        if (text.isNotBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .semantics { contentDescription = "添加待办" }
+                                    .clickable(onClick = onSubmit),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primary),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    ArrowUpGlyph(color = Color.White)
+                                }
+                            }
+                        }
+                    }
+                },
             )
         }
-        Segmented(selected = chip, onSelect = onChip)
-        Spacer(Modifier.height(8.dp))
-        BasicTextField(
-            value = text,
-            onValueChange = onText,
-            singleLine = true,
-            textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = 17.sp),
-            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(onDone = { onSubmit() }),
-            visualTransformation = highlight(text, MaterialTheme.colorScheme.primary),
-            modifier = Modifier.fillMaxWidth(),
-            decorationBox = { inner ->
-                Box(
-                    Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(MaterialTheme.colorScheme.surface)
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                ) {
-                    if (text.isEmpty()) {
-                        Text(
-                            text = hintFor(chip),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 17.sp,
-                        )
-                    }
-                    inner()
-                }
-            },
-        )
     }
 }
 
@@ -339,7 +580,7 @@ private fun hintFor(chip: Repeat): String = when (chip) {
     Repeat.YEARLY -> "每年6月1日儿童节"
 }
 
-private fun highlight(text: String, color: androidx.compose.ui.graphics.Color) = VisualTransformation {
+private fun highlight(text: String, color: Color) = VisualTransformation {
     val annotated = buildAnnotatedString {
         append(text)
         for (range in InputParser.marks(text)) {
@@ -359,20 +600,45 @@ private fun SearchField(text: String, onText: (String) -> Unit) {
         singleLine = true,
         textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = 17.sp),
         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 16.dp, end = 16.dp, top = 8.dp),
+            .padding(start = 16.dp, end = 16.dp, top = 6.dp),
         decorationBox = { inner ->
-            Box(
-                Modifier
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 40.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(MaterialTheme.colorScheme.surfaceVariant)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(start = 10.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (text.isEmpty()) {
-                    Text("搜索", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 17.sp)
+                SearchGlyph(
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(end = 8.dp),
+                )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(vertical = 8.dp),
+                ) {
+                    if (text.isEmpty()) {
+                        Text("搜索", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 17.sp)
+                    }
+                    inner()
                 }
-                inner()
+                if (text.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .semantics { contentDescription = "清空搜索" }
+                            .clickable { onText("") },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        ClearGlyph(color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
             }
         },
     )
@@ -387,7 +653,7 @@ private fun searchGroups(
     upcoming: UpcomingBundle,
     history: HistoryBundle,
 ): List<Pair<String, List<SearchRow>>> {
-    fun hit(item: TodoItem) = matchesQuery(item.title, item.notes, query)
+    fun hit(item: TodoItem) = matchesQuery(item.title, item.notes, query, item.category?.label)
     val todayRows = open.filter(::hit).map { SearchRow(it, false, null) } +
         completed.filter(::hit).map { SearchRow(it, true, null) }
     val todayIds = todayRows.map { it.item.id }.toSet()
@@ -408,7 +674,7 @@ private fun SearchResults(
 ) {
     var revealedId by remember { mutableStateOf<Long?>(null) }
     groups.forEachIndexed { index, (label, rows) ->
-        GroupLabel(label, Modifier.padding(top = if (index == 0) 12.dp else 18.dp))
+        GroupLabel(label, Modifier.padding(top = if (index == 0) 8.dp else 18.dp))
         InsetCard {
             rows.forEachIndexed { rowIndex, row ->
                 if (rowIndex > 0) Hairline()
@@ -418,15 +684,16 @@ private fun SearchResults(
                     revealedId = revealedId,
                     onReveal = { revealedId = it },
                     onToggle = {
+                        revealedId = null
                         val key = row.historyKey
                         if (key != null) model.reopenHistory(key.first, key.second) else model.toggle(it.id)
                     },
                     onOpen = { item -> openRow(revealedId, item.id, { revealedId = it }, model) },
                     onDelete = {
                         revealedId = null
-                        model.delete(it.id)
+                        model.deleteWithUndo(it.id, it.title)
                     },
-                    extraActions = { onceActions(it, model) },
+                    extraActions = { onceActions(it, model, today = date) },
                     overdueOn = date,
                 )
             }

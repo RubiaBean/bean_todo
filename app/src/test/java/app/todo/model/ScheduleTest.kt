@@ -95,6 +95,8 @@ class ScheduleTest {
         assertEquals(3 to 0, widgetFit(170, 3))
         assertEquals(2 to 4, widgetFit(170, 6))
         assertEquals(1 to 3, widgetFit(140, 4))
+        assertEquals(3 to 0, widgetFit(140, 3, hasTabs = false))
+        assertEquals(2 to 2, widgetFit(140, 4, hasTabs = false))
     }
 
     @Test
@@ -186,6 +188,61 @@ class ScheduleTest {
         assertEquals(
             LocalDate.of(2027, 1, 2).atTime(9, 0),
             nextReminder(yearly, today, nowMinutes = 0, periodDone = false, yearDone = false),
+        )
+    }
+
+    @Test
+    fun matchesQueryIncludesCategoryLabel() {
+        assertTrue(matchesQuery("日常任务", "", "游戏", categoryLabel = "游戏"))
+        assertFalse(matchesQuery("日常任务", "", "牛马", categoryLabel = "游戏"))
+    }
+
+    @Test
+    fun availableMovesForFiltersRedundantTargets() {
+        val today = LocalDate.of(2026, 11, 18)
+        val evening = java.time.LocalTime.of(19, 0)
+        assertEquals(
+            listOf(OnceMove.TONIGHT, OnceMove.WEEKEND, OnceMove.NEXT_WEEK),
+            availableMovesFor(evening, today, currentDue = today.plusDays(1), currentMinutes = null),
+        )
+        assertEquals(
+            listOf(OnceMove.TOMORROW, OnceMove.WEEKEND, OnceMove.NEXT_WEEK),
+            availableMovesFor(evening, today, currentDue = today, currentMinutes = 20 * 60),
+        )
+    }
+
+    @Test
+    fun widgetFitRowsAccountsForTimedRowHeightsAndOverflow() {
+        assertEquals(WidgetFit(0, 0, false), widgetFitRows(170, emptyList()))
+        assertEquals(WidgetFit(1, 0, false), widgetFitRows(90, listOf(34)))
+        assertEquals(WidgetFit(3, 0, false), widgetFitRows(165, listOf(34, 34, 34), hasTabs = true))
+        assertEquals(WidgetFit(3, 0, false), widgetFitRows(0, listOf(34, 34, 34), hasTabs = true))
+        assertEquals(WidgetFit(3, 2, false), widgetFitRows(175, listOf(34, 34, 34, 34, 34), hasTabs = true))
+        assertEquals(WidgetFit(3, 2, true), widgetFitRows(195, listOf(34, 34, 34, 34, 34), hasTabs = true))
+        assertEquals(WidgetFit(3, 0, false), widgetFitRows(145, listOf(34, 34, 34), hasTabs = false))
+    }
+
+    @Test
+    fun widgetTitleMaxWidthDpLeavesRoomForTimePillAndMascot() {
+        assertEquals(72, widgetTitleMaxWidthDp(232, hasMascotPad = true, badgeText = "12:30"))
+        assertEquals(120, widgetTitleMaxWidthDp(280, hasMascotPad = true, badgeText = "12:30"))
+        assertEquals(220, widgetTitleMaxWidthDp(280, hasMascotPad = false, badgeText = null))
+    }
+
+    @Test
+    fun nextUncompletedReminderSkipsAlreadyCompletedFutureOccurrences() {
+        val today = LocalDate.of(2026, 11, 18)
+        val daily = Draft("吃药", Repeat.DAILY, null, null, null, minutes = 8 * 60)
+        assertEquals(
+            today.plusDays(2).atTime(8, 0),
+            nextUncompletedReminder(daily, today, nowMinutes = 9 * 60, setOf(today.plusDays(1).toString())),
+        )
+        val mask = weekdayBit(DayOfWeek.WEDNESDAY) or weekdayBit(DayOfWeek.FRIDAY)
+        val weekly = Draft("练琴", Repeat.WEEKLY, null, null, null, minutes = 18 * 60, weekdays = mask)
+        val friday = today.plusDays(2)
+        assertEquals(
+            today.plusDays(7).atTime(18, 0),
+            nextUncompletedReminder(weekly, today, nowMinutes = 19 * 60, setOf(friday.toString())),
         )
     }
 }

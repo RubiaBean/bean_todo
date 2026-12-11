@@ -24,12 +24,11 @@ object CycleReminders {
     private const val channelId = "cycle"
     private const val requestCode = 0x43594301
 
-    fun reschedule(context: Context) {
+    fun reschedule(context: Context, minTime: LocalDateTime = LocalDateTime.now()) {
         val app = context.applicationContext as TodoApp
-        val now = LocalDateTime.now()
         val settings = app.cycle.settings()
-        val projection = projectCycle(app.cycle.periods.value, settings, now.toLocalDate())
-        val next = nextCycleAlarm(projection, settings, now)
+        val projection = projectCycle(app.cycle.periodsSnapshot(), settings, minTime.toLocalDate())
+        val next = nextCycleAlarm(projection, settings, minTime)
         val manager = context.getSystemService(AlarmManager::class.java)
         val pending = broadcast(context, next?.at?.atZone(ZoneId.systemDefault())?.toInstant()?.toEpochMilli() ?: 0L)
         if (next == null) {
@@ -37,10 +36,9 @@ object CycleReminders {
             return
         }
         val at = next.at.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
-        val open = activity(context)
         try {
             if (canExact(context)) {
-                manager.setAlarmClock(AlarmManager.AlarmClockInfo(at, open), pending)
+                manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pending)
             } else {
                 manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pending)
             }
@@ -58,8 +56,10 @@ object CycleReminders {
         }
         val manager = context.getSystemService(NotificationManager::class.java)
         if (manager.getNotificationChannel(channelId) == null) {
-            val channel = NotificationChannel(channelId, "经期", NotificationManager.IMPORTANCE_HIGH)
-            channel.lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            val channel = NotificationChannel(channelId, "经期", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "经期与排卵日提醒"
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            }
             manager.createNotificationChannel(channel)
         }
         val notification = Notification.Builder(context, channelId)
@@ -114,11 +114,16 @@ class CycleReceiver : BroadcastReceiver() {
             try {
                 val app = context.applicationContext as TodoApp
                 val fired = Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()).toLocalDateTime()
-                val settings = app.cycle.settings()
-                val projection = projectCycle(app.cycle.periods.value, settings, fired.toLocalDate())
-                val alarm = matchingCycleAlarm(projection, settings, fired)
-                if (alarm != null) CycleReminders.show(context, alarm.text)
-                CycleReminders.reschedule(context)
+                val now = LocalDateTime.now()
+                val stale = kotlin.math.abs(System.currentTimeMillis() - at) > 120 * 60_000L
+                if (!stale) {
+                    val settings = app.cycle.settings()
+                    val projection = projectCycle(app.cycle.periodsSnapshot(), settings, fired.toLocalDate())
+                    val alarm = matchingCycleAlarm(projection, settings, fired)
+                    if (alarm != null) CycleReminders.show(context, alarm.text)
+                }
+                val floor = if (now.isAfter(fired.plusSeconds(1))) now else fired.plusSeconds(1)
+                CycleReminders.reschedule(context, floor)
             } finally {
                 pending.finish()
             }

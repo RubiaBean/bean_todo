@@ -3,7 +3,9 @@ package app.todo.ui
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.Matrix
 import android.graphics.drawable.Drawable
+import androidx.exifinterface.media.ExifInterface
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -61,8 +63,54 @@ fun TodoThumb(path: String, modifier: Modifier = Modifier) {
     )
 }
 
+fun decodeSampledBitmap(path: String, maxDimensionPx: Int): ImageBitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(path, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var sample = 1
+    val max = maxOf(bounds.outWidth, bounds.outHeight)
+    while (max / sample > maxDimensionPx) sample *= 2
+    val options = BitmapFactory.Options().apply { inSampleSize = sample }
+    val decoded = BitmapFactory.decodeFile(path, options) ?: return null
+    val oriented = applyExifOrientation(path, decoded)
+    return oriented.asImageBitmap()
+}
+
+private fun applyExifOrientation(path: String, bitmap: Bitmap): Bitmap {
+    val orientation = runCatching {
+        ExifInterface(path).getAttributeInt(
+            ExifInterface.TAG_ORIENTATION,
+            ExifInterface.ORIENTATION_NORMAL,
+        )
+    }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+    val matrix = Matrix()
+    when (orientation) {
+        ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+        ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+        ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.preScale(-1f, 1f)
+        ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.preScale(1f, -1f)
+        ExifInterface.ORIENTATION_TRANSPOSE -> {
+            matrix.postRotate(90f)
+            matrix.preScale(-1f, 1f)
+        }
+        ExifInterface.ORIENTATION_TRANSVERSE -> {
+            matrix.postRotate(270f)
+            matrix.preScale(-1f, 1f)
+        }
+        else -> return bitmap
+    }
+    return runCatching {
+        val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        if (rotated != bitmap) bitmap.recycle()
+        rotated
+    }.getOrDefault(bitmap)
+}
+
 private object IconCache {
-    private val cache = HashMap<String, ImageBitmap?>()
+    private val cache = object : LinkedHashMap<String, ImageBitmap?>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap?>?) = size > 64
+    }
 
     fun get(packageName: String): ImageBitmap? = synchronized(cache) { cache[packageName] }
 
@@ -86,20 +134,9 @@ private object ThumbCache {
 
     fun load(path: String): ImageBitmap? {
         synchronized(cache) { cache[path] }?.let { return it }
-        val bitmap = decode(path) ?: return null
+        val bitmap = decodeSampledBitmap(path, 160) ?: return null
         synchronized(cache) { cache[path] = bitmap }
         return bitmap
-    }
-
-    private fun decode(path: String): ImageBitmap? {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(path, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-        var sample = 1
-        val max = maxOf(bounds.outWidth, bounds.outHeight)
-        while (max / sample > 160) sample *= 2
-        val options = BitmapFactory.Options().apply { inSampleSize = sample }
-        return BitmapFactory.decodeFile(path, options)?.asImageBitmap()
     }
 }
 

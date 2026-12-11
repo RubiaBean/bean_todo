@@ -67,9 +67,17 @@ object DayRollover {
 
 class DayRolloverReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        val app = context.applicationContext as TodoApp
-        app.store.refresh()
-        TodayWidget.updateAll(app)
-        DayRollover.schedule(app)
+        val pending = goAsync()
+        kotlin.concurrent.thread(name = "day-rollover") {
+            try {
+                val app = context.applicationContext as TodoApp
+                app.store.refreshBlocking()
+                app.remindCycle()
+                TodayWidget.updateAll(app)
+                DayRollover.schedule(app)
+            } finally {
+                pending.finish()
+            }
+        }
     }
 }

@@ -22,11 +22,14 @@ object InputParser {
         "每年\\s*([0-9]{1,2}|[零一二三四五六七八九十两]{1,3})\\s*月\\s*([0-9]{1,2}|[零一二三四五六七八九十两]{1,3})\\s*(?:日|号)?",
     )
     private val weekRegex = Regex("(?<!每)(下下|下一个|下个|本|这|下)?(星期|礼拜|周)([一二三四五六日天])")
+    private val shortPeriodPointRegex = Regex("(今|明)(早|晚)(?=\\s*(?:[0-9]{1,2}|[零一二三四五六七八九十两]{1,3})\\s*点)")
+    private val shortPeriodClockRegex = Regex("(今|明)(早|晚)(?=\\s*(?:[01]?\\d|2[0-3])\\s*[:：]\\s*[0-5]\\d)")
+    private val shortPeriodBareRegex = Regex("(今|明)(早|晚)")
     private val relativeRegex = Regex("今天|明天|后天")
     private val monthDayRegex = Regex(
         "([0-9]{1,2}|[零一二三四五六七八九十两]{1,3})月([0-9]{1,2}|[零一二三四五六七八九十两]{1,3})(?:日|号)",
     )
-    private val clockRegex = Regex("(?<![0-9])([01]?\\d|2[0-3])\\s*[:：]\\s*([0-5]\\d)")
+    private val clockRegex = Regex("(?:(凌晨|早上|早晨|上午|中午|下午|晚上|傍晚|夜里)\\s*)?(?<![0-9])([01]?\\d|2[0-3])\\s*[:：]\\s*([0-5]\\d)")
     private val pointRegex = Regex(
         "(凌晨|早上|早晨|上午|中午|下午|晚上|傍晚|夜里)?\\s*([0-9]{1,2}|[零一二三四五六七八九十两]{1,3})\\s*点\\s*(半|([0-9]{1,2}|[零一二三四五六七八九十两]{1,3})\\s*分?)?",
     )
@@ -47,10 +50,16 @@ object InputParser {
             extracted.repeat == Repeat.WEEKLY && extracted.weekdays != null -> weekdaysLabel(extracted.weekdays)
             else -> return null
         }
+        val dueDate = when {
+            extracted.repeat != Repeat.ONCE -> null
+            extracted.dueDate != null -> extracted.dueDate
+            timed.second != null -> today
+            else -> null
+        }
         return Draft(
             title = title,
             repeat = extracted.repeat,
-            dueDate = if (extracted.repeat == Repeat.ONCE) extracted.dueDate else null,
+            dueDate = dueDate,
             month = if (extracted.repeat == Repeat.YEARLY) extracted.month else null,
             day = if (extracted.repeat == Repeat.YEARLY) extracted.day else null,
             minutes = timed.second,
@@ -92,6 +101,9 @@ object InputParser {
         if (!dated) {
             val text = current()
             val week = weekRegex.find(text)
+            val shortPeriod = shortPeriodPointRegex.find(text)
+                ?: shortPeriodClockRegex.find(text)
+                ?: shortPeriodBareRegex.find(text)
             val relative = relativeRegex.find(text)
             val monthDay = monthDayRegex.find(text)?.takeIf { match ->
                 val month = parseNumber(match.groupValues[1])
@@ -100,6 +112,7 @@ object InputParser {
             }
             when {
                 week != null -> blank(week.range)
+                shortPeriod != null -> blank(shortPeriod.range)
                 relative != null -> blank(relative.range)
                 monthDay != null -> blank(monthDay.range)
             }
@@ -125,10 +138,11 @@ object InputParser {
 
     private fun earliestTime(text: String): IntRange? {
         val ranges = ArrayList<IntRange>()
-        clockRegex.find(text)?.let { match ->
-            val hour = match.groupValues[1].toIntOrNull()
-            val minute = match.groupValues[2].toIntOrNull()
-            if (hour != null && minute != null && hour in 0..23 && minute in 0..59) ranges += match.range
+        clockRegex.findAll(text).forEach { match ->
+            val period = match.groupValues[1].ifEmpty { null }
+            val hour = match.groupValues[2].toIntOrNull() ?: return@forEach
+            val minute = match.groupValues[3].toIntOrNull() ?: return@forEach
+            if (applyPeriod(period, hour) != null && minute in 0..59) ranges += match.range
         }
         pointRegex.findAll(text).forEach { match ->
             val hour = parseNumber(match.groupValues[2]) ?: return@forEach
@@ -203,6 +217,41 @@ object InputParser {
                 "下下" -> upcomingWeekday(today, dow, extraWeeks = 1)
                 else -> upcomingWeekday(today, dow, extraWeeks = 0)
             }
+            return Extracted(
+                remainder = text.removeRange(match.range),
+                repeat = Repeat.ONCE,
+                dueDate = due,
+                month = null,
+                day = null,
+            )
+        }
+
+        shortPeriodPointRegex.find(text)?.let { match ->
+            val due = if (match.groupValues[1] == "今") today else today.plusDays(1)
+            val period = if (match.groupValues[2] == "早") "早上" else "晚上"
+            return Extracted(
+                remainder = text.replaceRange(match.range, period),
+                repeat = Repeat.ONCE,
+                dueDate = due,
+                month = null,
+                day = null,
+            )
+        }
+
+        shortPeriodClockRegex.find(text)?.let { match ->
+            val due = if (match.groupValues[1] == "今") today else today.plusDays(1)
+            val period = if (match.groupValues[2] == "早") "早上" else "晚上"
+            return Extracted(
+                remainder = text.replaceRange(match.range, period),
+                repeat = Repeat.ONCE,
+                dueDate = due,
+                month = null,
+                day = null,
+            )
+        }
+
+        shortPeriodBareRegex.find(text)?.let { match ->
+            val due = if (match.groupValues[1] == "今") today else today.plusDays(1)
             return Extracted(
                 remainder = text.removeRange(match.range),
                 repeat = Repeat.ONCE,
@@ -313,10 +362,12 @@ object InputParser {
 
     private fun extractTime(text: String): Pair<String, Int?> {
         val hits = ArrayList<TimeHit>()
-        clockRegex.find(text)?.let { match ->
-            val hour = match.groupValues[1].toInt()
-            val minute = match.groupValues[2].toInt()
-            if (hour in 0..23 && minute in 0..59) hits += TimeHit(match.range, hour * 60 + minute)
+        clockRegex.findAll(text).forEach { match ->
+            val period = match.groupValues[1].ifEmpty { null }
+            val hour = match.groupValues[2].toIntOrNull() ?: return@forEach
+            val minute = match.groupValues[3].toIntOrNull() ?: return@forEach
+            val adjusted = applyPeriod(period, hour) ?: return@forEach
+            if (minute in 0..59) hits += TimeHit(match.range, adjusted * 60 + minute)
         }
         pointRegex.findAll(text).forEach { match ->
             val hour = parseNumber(match.groupValues[2]) ?: return@forEach
@@ -396,6 +447,7 @@ object InputParser {
             return if (raw.length == ten + 1 || raw.length == ten + 2) tens * 10 + ones else null
         }
         if (raw.length == 1) return digits[raw[0]]
+        if (raw.length == 2 && raw[0] == '零') return digits[raw[1]]
         return null
     }
 }

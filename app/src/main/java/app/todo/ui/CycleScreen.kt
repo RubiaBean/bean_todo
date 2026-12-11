@@ -1,14 +1,14 @@
 package app.todo.ui
 
-import android.app.AlertDialog
-import android.widget.LinearLayout
-import android.widget.NumberPicker
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -19,17 +19,22 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -49,20 +54,42 @@ import java.time.YearMonth
 
 fun periodInk(dark: Boolean): Color = if (dark) Color(0xFFFF8AA0) else Color(0xFFC01048)
 
+private enum class CyclePicker { CYCLE_LENGTH, PERIOD_LENGTH, REMIND_DAYS, REMIND_CLOCK }
+
 @Composable
 fun CycleScreen(model: TodoViewModel) {
+    val cycleLoaded by model.cycleLoaded.collectAsStateWithLifecycle()
     val spans by model.periods.collectAsStateWithLifecycle()
-    val today = LocalDate.now()
+    val todayBundle by model.today.collectAsStateWithLifecycle()
+    val today = todayBundle.date
+    if (!cycleLoaded) {
+        Column(Modifier.fillMaxSize()) {
+            NavBar(backLabel = "今天", onBack = model::openToday)
+            Text(
+                text = "经期",
+                style = MaterialTheme.typography.headlineLarge,
+                color = MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 12.dp),
+            )
+        }
+        return
+    }
     val projection = projectCycle(spans, model.cycleSettings, today)
     val dark = isSystemInDarkTheme()
-    var month by remember { mutableStateOf(YearMonth.from(today)) }
+    val context = LocalContext.current
+    var monthStr by rememberSaveable { mutableStateOf(YearMonth.from(today).toString()) }
+    var activePicker by rememberSaveable { mutableStateOf<CyclePicker?>(null) }
+    var showAllRecords by rememberSaveable { mutableStateOf(false) }
+    val month = YearMonth.parse(monthStr)
+    val haptics = LocalHapticFeedback.current
+
     Column(
         Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(bottom = 24.dp),
+            .padding(bottom = 28.dp),
     ) {
-        BackButton(onClick = model::openToday, label = "今天")
+        NavBar(backLabel = "今天", onBack = model::openToday)
         Text(
             text = "经期",
             style = MaterialTheme.typography.headlineLarge,
@@ -70,31 +97,118 @@ fun CycleScreen(model: TodoViewModel) {
             modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 12.dp),
         )
         StatusCard(projection, today, dark, model)
+        if (spans.isNotEmpty() && (model.notifyStatus.missingNotification || model.notifyStatus.missingExactAlarm)) {
+            Spacer(Modifier.height(12.dp))
+            InsetCard {
+                SettingRow(
+                    label = "提醒权限未开启",
+                    value = "去开启",
+                    showChevron = true,
+                    onClick = { model.openNotifyPrompt(context) },
+                )
+            }
+        }
         CycleMonth(
             month = month,
             projection = projection,
             today = today,
             dark = dark,
-            onMonth = { month = it },
-            onDay = { model.togglePeriod(it) },
+            onMonth = { monthStr = it.toString() },
+            onBackToCurrentMonth = { monthStr = YearMonth.from(today).toString() },
+            onDay = {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                model.togglePeriod(it)
+            },
             modifier = Modifier.padding(top = 16.dp),
         )
         GroupLabel("周期", Modifier.padding(top = 18.dp))
-        SettingsCard(model)
+        SettingsCard(model = model, onOpenPicker = { activePicker = it })
         if (spans.isNotEmpty()) {
+            val sortedSpans = spans.sortedByDescending { it.start }
+            val displayedSpans = if (showAllRecords) sortedSpans else sortedSpans.take(8)
             GroupLabel("记录", Modifier.padding(top = 18.dp))
             InsetCard {
-                spans.sortedByDescending { it.start }.take(8).forEachIndexed { index, span ->
-                    if (index > 0) Hairline()
-                    Text(
-                        text = periodRecordLabel(span, today),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        fontSize = 17.sp,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                displayedSpans.forEachIndexed { index, span ->
+                    if (index > 0) Hairline(startPadding = 16.dp)
+                    SettingRow(
+                        label = periodRecordLabel(span, today),
+                        showChevron = true,
+                        onClick = { monthStr = YearMonth.from(span.start).toString() },
                     )
+                }
+                if (sortedSpans.size > 8) {
+                    Hairline(startPadding = 16.dp)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clickable { showAllRecords = !showAllRecords },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = if (showAllRecords) "收起" else "查看全部 (${sortedSpans.size})",
+                            color = MaterialTheme.colorScheme.primary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
                 }
             }
         }
+    }
+
+    when (activePicker) {
+        CyclePicker.CYCLE_LENGTH -> {
+            val options = remember { (15..90).map { "$it 天" } }
+            WheelPickerSheet(
+                title = "周期长度",
+                items = options,
+                initialIndex = (model.cycleSettings.cycleLength - 15).coerceIn(0, options.lastIndex),
+                onConfirm = {
+                    model.updateCycleLength(15 + it)
+                    activePicker = null
+                },
+                onDismiss = { activePicker = null },
+            )
+        }
+        CyclePicker.PERIOD_LENGTH -> {
+            val options = remember { (1..15).map { "$it 天" } }
+            WheelPickerSheet(
+                title = "经期长度",
+                items = options,
+                initialIndex = (model.cycleSettings.periodLength - 1).coerceIn(0, options.lastIndex),
+                onConfirm = {
+                    model.updatePeriodLength(1 + it)
+                    activePicker = null
+                },
+                onDismiss = { activePicker = null },
+            )
+        }
+        CyclePicker.REMIND_DAYS -> {
+            val options = remember { (0..7).map { if (it == 0) "当天" else "提前 $it 天" } }
+            WheelPickerSheet(
+                title = "提前提醒",
+                items = options,
+                initialIndex = model.cycleSettings.remindDaysBefore.coerceIn(0, 7),
+                onConfirm = {
+                    model.updateRemindDays(it)
+                    activePicker = null
+                },
+                onDismiss = { activePicker = null },
+            )
+        }
+        CyclePicker.REMIND_CLOCK -> {
+            ClockPickerSheet(
+                title = "提醒时间",
+                initialMinutes = model.cycleSettings.remindMinutes,
+                onConfirm = {
+                    model.updateRemindMinutes(it)
+                    activePicker = null
+                },
+                onDismiss = { activePicker = null },
+            )
+        }
+        null -> Unit
     }
 }
 
@@ -129,20 +243,26 @@ private fun StatusCard(
             }
         }
         if (!projection.inPeriod || projection.periodOpen) {
-            Hairline()
-            Text(
-                text = if (projection.periodOpen) "经期结束" else "经期开始",
-                color = MaterialTheme.colorScheme.primary,
-                fontSize = 17.sp,
-                textAlign = TextAlign.Center,
+            val haptics = LocalHapticFeedback.current
+            Hairline(startPadding = 16.dp)
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
                     .clickable {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         if (projection.periodOpen) model.endPeriod() else model.startPeriod()
-                    }
-                    .padding(vertical = 14.dp),
-            )
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = if (projection.periodOpen) "经期结束" else "经期开始",
+                    color = MaterialTheme.colorScheme.primary,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Medium,
+                    textAlign = TextAlign.Center,
+                )
+            }
         }
     }
 }
@@ -154,71 +274,102 @@ private fun CycleMonth(
     today: LocalDate,
     dark: Boolean,
     onMonth: (YearMonth) -> Unit,
+    onBackToCurrentMonth: () -> Unit,
     onDay: (LocalDate) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val fertile = fertileDays(projection)
+    val isCurrentMonth = month == YearMonth.from(today)
     InsetCard(modifier) {
-        Column(Modifier.padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                MonthStep("上个月") { onMonth(month.minusMonths(1)) }
-                Text(
-                    text = "${month.year}年${month.monthValue}月",
-                    modifier = Modifier.weight(1f),
-                    textAlign = TextAlign.Center,
-                    fontSize = 17.sp,
-                    color = MaterialTheme.colorScheme.onSurface,
+        Column(Modifier.padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 10.dp)) {
+            CalendarMonthGrid(
+                month = month,
+                length = month.lengthOfMonth(),
+                onMonth = onMonth,
+                cellHeight = 48.dp,
+            ) { _, date ->
+                DayCell(
+                    date = date,
+                    today = today,
+                    actual = date in projection.actual,
+                    predicted = date in projection.predicted,
+                    fertile = date in fertile,
+                    ovulation = date == projection.ovulation,
+                    dark = dark,
+                    onDay = onDay,
                 )
-                MonthStep("下个月") { onMonth(month.plusMonths(1)) }
             }
-            Row(Modifier.padding(top = 4.dp)) {
-                listOf("一", "二", "三", "四", "五", "六", "日").forEach { label ->
-                    Text(
-                        text = label,
-                        modifier = Modifier.weight(1f),
-                        textAlign = TextAlign.Center,
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-            val length = month.lengthOfMonth()
-            val offset = month.atDay(1).dayOfWeek.value - 1
-            val rows = (offset + length + 6) / 7
-            for (row in 0 until rows) {
-                Row {
-                    for (column in 0 until 7) {
-                        val day = row * 7 + column - offset + 1
-                        Box(
-                            Modifier
-                                .weight(1f)
-                                .height(48.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (day in 1..length) {
-                                val date = month.atDay(day)
-                                DayCell(
-                                    date = date,
-                                    today = today,
-                                    actual = date in projection.actual,
-                                    predicted = date in projection.predicted,
-                                    fertile = date in fertile,
-                                    ovulation = date == projection.ovulation,
-                                    dark = dark,
-                                    onDay = onDay,
-                                )
-                            }
-                        }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                LegendRow(dark = dark, modifier = Modifier.weight(1f))
+                if (!isCurrentMonth) {
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = 36.dp)
+                            .clickable(onClick = onBackToCurrentMonth)
+                            .padding(horizontal = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "回到本月",
+                            color = MaterialTheme.colorScheme.primary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
                     }
                 }
             }
-            Text(
-                text = "实心是经期，浅色是预测，圆点是排卵日。点日期可以修改。",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 13.sp,
-                modifier = Modifier.padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
-            )
         }
+    }
+}
+
+@Composable
+private fun LegendRow(dark: Boolean, modifier: Modifier = Modifier) {
+    val actualColor = Color(0xFFC01048)
+    val predictedColor = if (dark) Color(0xFF5A2A38) else Color(0xFFFDE0E8)
+    val fertileColor = if (dark) Color(0xFF42222C) else Color(0xFFFBE9EE)
+    val dotColor = periodInk(dark)
+    Column(modifier) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            LegendItem(dotColor = actualColor, label = "经期")
+            LegendItem(dotColor = predictedColor, label = "预测")
+            LegendItem(dotColor = fertileColor, label = "易孕")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(6.dp).clip(CircleShape).background(dotColor))
+                Text(
+                    text = "排卵日",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(start = 4.dp),
+                )
+            }
+        }
+        Text(
+            text = "点日期可以修改经期记录",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontSize = 12.sp,
+            modifier = Modifier.padding(top = 4.dp),
+        )
+    }
+}
+
+@Composable
+private fun LegendItem(dotColor: Color, label: String) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(10.dp).clip(CircleShape).background(dotColor))
+        Text(
+            text = label,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontSize = 12.sp,
+            modifier = Modifier.padding(start = 4.dp),
+        )
     }
 }
 
@@ -241,22 +392,33 @@ private fun DayCell(
         else if (fertile && !actual && !predicted) append("，易孕期")
     }
     val canEdit = !date.isAfter(today)
+    val isToday = date == today
     Column(
         modifier = Modifier
+            .fillMaxWidth()
+            .height(48.dp)
             .semantics { contentDescription = description }
             .then(if (canEdit) Modifier.clickable { onDay(date) } else Modifier),
         horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
     ) {
         Box(
             Modifier
-                .size(30.dp)
+                .size(32.dp)
                 .clip(CircleShape)
                 .background(
                     when {
                         actual -> Color(0xFFC01048)
-                        predicted -> if (dark) Color(0xFF5A2A38) else Color(0xFFFDE7EC)
-                        fertile && !actual -> if (dark) Color(0xFF3A242C) else Color(0xFFFDF2F4)
+                        predicted -> if (dark) Color(0xFF5A2A38) else Color(0xFFFDE0E8)
+                        fertile && !actual -> if (dark) Color(0xFF42222C) else Color(0xFFFBE9EE)
                         else -> Color.Transparent
+                    },
+                )
+                .then(
+                    if (isToday && !actual) {
+                        Modifier.border(1.2.dp, MaterialTheme.colorScheme.primary, CircleShape)
+                    } else {
+                        Modifier
                     },
                 ),
             contentAlignment = Alignment.Center,
@@ -264,10 +426,11 @@ private fun DayCell(
             Text(
                 text = date.dayOfMonth.toString(),
                 fontSize = 15.sp,
+                fontWeight = if (actual || isToday) FontWeight.SemiBold else FontWeight.Normal,
                 color = when {
                     actual -> Color.White
                     predicted -> if (dark) Color(0xFFFFC2CE) else Color(0xFFC01048)
-                    date == today -> MaterialTheme.colorScheme.primary
+                    isToday -> MaterialTheme.colorScheme.primary
                     else -> MaterialTheme.colorScheme.onSurface
                 },
             )
@@ -283,58 +446,55 @@ private fun DayCell(
 }
 
 @Composable
-private fun MonthStep(label: String, onClick: () -> Unit) {
-    Text(
-        text = if (label == "上个月") "‹" else "›",
-        color = MaterialTheme.colorScheme.primary,
-        fontSize = 22.sp,
-        textAlign = TextAlign.Center,
-        modifier = Modifier
-            .semantics { contentDescription = label }
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-    )
-}
-
-@Composable
-private fun SettingsCard(model: TodoViewModel) {
-    val context = LocalContext.current
+private fun SettingsCard(model: TodoViewModel, onOpenPicker: (CyclePicker) -> Unit) {
     val settings = model.cycleSettings
     InsetCard {
-        SettingLine("周期长度", "${settings.cycleLength} 天") {
-            showRangePicker(context, "周期长度", 15, 90, settings.cycleLength, model::updateCycleLength)
+        SettingRow("周期长度", "${settings.cycleLength} 天", showChevron = true) {
+            onOpenPicker(CyclePicker.CYCLE_LENGTH)
         }
-        Hairline()
-        SettingLine("经期长度", "${settings.periodLength} 天") {
-            showRangePicker(context, "经期长度", 1, 15, settings.periodLength, model::updatePeriodLength)
+        Hairline(startPadding = 16.dp)
+        SettingRow("经期长度", "${settings.periodLength} 天", showChevron = true) {
+            onOpenPicker(CyclePicker.PERIOD_LENGTH)
         }
-        Hairline()
-        SettingLine("提前提醒", if (settings.remindDaysBefore == 0) "当天" else "${settings.remindDaysBefore} 天") {
-            showRemindPicker(context, settings.remindDaysBefore, model::updateRemindDays)
+        Hairline(startPadding = 16.dp)
+        SettingRow(
+            "提前提醒",
+            if (settings.remindDaysBefore == 0) "当天" else "${settings.remindDaysBefore} 天",
+            showChevron = true,
+        ) {
+            onOpenPicker(CyclePicker.REMIND_DAYS)
         }
-        Hairline()
-        SettingLine("提醒时间", clockLabel(settings.remindMinutes)) {
-            showClockPicker(context, settings.remindMinutes, model::updateRemindMinutes)
+        Hairline(startPadding = 16.dp)
+        SettingRow("提醒时间", clockLabel(settings.remindMinutes), showChevron = true) {
+            onOpenPicker(CyclePicker.REMIND_CLOCK)
         }
-        Hairline()
-        SettingLine("排卵日提醒", if (settings.ovulationRemind) "开" else "关") {
-            model.updateOvulationRemind(!settings.ovulationRemind)
+        Hairline(startPadding = 16.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clickable { model.updateOvulationRemind(!settings.ovulationRemind) }
+                .padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "排卵日提醒",
+                color = MaterialTheme.colorScheme.onSurface,
+                fontSize = 17.sp,
+                modifier = Modifier.weight(1f),
+            )
+            Switch(
+                checked = settings.ovulationRemind,
+                onCheckedChange = model::updateOvulationRemind,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = Color.White,
+                    checkedTrackColor = MaterialTheme.colorScheme.primary,
+                    uncheckedThumbColor = Color.White,
+                    uncheckedTrackColor = MaterialTheme.colorScheme.outlineVariant,
+                    uncheckedBorderColor = Color.Transparent,
+                ),
+            )
         }
-    }
-}
-
-@Composable
-private fun SettingLine(label: String, value: String, onClick: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 48.dp)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(label, color = MaterialTheme.colorScheme.onSurface, fontSize = 17.sp, modifier = Modifier.weight(1f))
-        Text(value, color = MaterialTheme.colorScheme.primary, fontSize = 17.sp)
     }
 }
 
@@ -348,81 +508,4 @@ private fun fertileDays(projection: CycleProjection): Set<LocalDate> {
         cursor = cursor.plusDays(1)
     }
     return days
-}
-
-private fun showRangePicker(
-    context: android.content.Context,
-    title: String,
-    min: Int,
-    max: Int,
-    value: Int,
-    onPick: (Int) -> Unit,
-) {
-    val picker = NumberPicker(context).apply {
-        minValue = min
-        maxValue = max
-        this.value = value.coerceIn(min, max)
-        wrapSelectorWheel = false
-    }
-    val pad = (16 * context.resources.displayMetrics.density).toInt()
-    val wrap = LinearLayout(context).apply {
-        setPadding(pad, pad, pad, 0)
-        addView(picker)
-    }
-    AlertDialog.Builder(context)
-        .setTitle(title)
-        .setView(wrap)
-        .setPositiveButton("确定") { _, _ -> onPick(picker.value) }
-        .setNegativeButton("取消", null)
-        .show()
-}
-
-private fun showRemindPicker(context: android.content.Context, value: Int, onPick: (Int) -> Unit) {
-    val picker = NumberPicker(context).apply {
-        minValue = 0
-        maxValue = 7
-        displayedValues = Array(8) { index -> if (index == 0) "当天" else "提前 $index 天" }
-        this.value = value.coerceIn(0, 7)
-        wrapSelectorWheel = false
-    }
-    val pad = (16 * context.resources.displayMetrics.density).toInt()
-    val wrap = LinearLayout(context).apply {
-        setPadding(pad, pad, pad, 0)
-        addView(picker)
-    }
-    AlertDialog.Builder(context)
-        .setTitle("提前提醒")
-        .setView(wrap)
-        .setPositiveButton("确定") { _, _ -> onPick(picker.value) }
-        .setNegativeButton("取消", null)
-        .show()
-}
-
-private fun showClockPicker(context: android.content.Context, current: Int, onPick: (Int) -> Unit) {
-    val hour = NumberPicker(context).apply {
-        minValue = 0
-        maxValue = 23
-        value = current / 60
-        wrapSelectorWheel = true
-    }
-    val minute = NumberPicker(context).apply {
-        minValue = 0
-        maxValue = 3
-        displayedValues = arrayOf("00", "15", "30", "45")
-        value = ((current % 60) / 15).coerceIn(0, 3)
-        wrapSelectorWheel = true
-    }
-    val row = LinearLayout(context).apply {
-        orientation = LinearLayout.HORIZONTAL
-        val pad = (16 * context.resources.displayMetrics.density).toInt()
-        setPadding(pad, pad, pad, 0)
-        addView(hour, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        addView(minute, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-    }
-    AlertDialog.Builder(context)
-        .setTitle("提醒时间")
-        .setView(row)
-        .setPositiveButton("确定") { _, _ -> onPick(hour.value * 60 + minute.value * 15) }
-        .setNegativeButton("取消", null)
-        .show()
 }

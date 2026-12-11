@@ -1,4 +1,7 @@
-@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@file:OptIn(
+    androidx.compose.foundation.ExperimentalFoundationApi::class,
+    androidx.compose.material3.ExperimentalMaterial3Api::class,
+)
 
 package app.todo.ui
 
@@ -15,47 +18,70 @@ import androidx.compose.foundation.gestures.DraggableAnchors
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.anchoredDraggable
 import androidx.compose.foundation.gestures.animateTo
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathMeasure
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -63,16 +89,18 @@ import app.todo.data.TodoItem
 import app.todo.model.Repeat
 import app.todo.model.listSubtitle
 import app.todo.model.overdueLabel
+import app.todo.remind.NotifyStatus
 import java.time.LocalDate
+import kotlin.math.abs
 import kotlin.math.roundToInt
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.shape.RoundedCornerShape
+import kotlinx.coroutines.launch
 
 @Composable
 fun CheckCircle(done: Boolean, onToggle: () -> Unit, play: Boolean = false) {
-    val fill = MaterialTheme.colorScheme.onSurface
-    val mark = MaterialTheme.colorScheme.background
+    val fill = MaterialTheme.colorScheme.primary
+    val mark = Color.White
     val stroke = MaterialTheme.colorScheme.outline
+    val haptics = LocalHapticFeedback.current
     val progress = remember { Animatable(if (done && !play) 1f else 0f) }
     LaunchedEffect(done) {
         progress.animateTo(if (done) 1f else 0f, tween(durationMillis = if (done) 360 else 180))
@@ -82,19 +110,22 @@ fun CheckCircle(done: Boolean, onToggle: () -> Unit, play: Boolean = false) {
     val tick = ((amount - 0.35f) / 0.65f).coerceIn(0f, 1f)
     Box(
         modifier = Modifier
-            .size(44.dp)
+            .size(48.dp)
             .toggleable(
                 value = done,
                 role = Role.Checkbox,
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
-                onValueChange = { onToggle() },
+                onValueChange = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onToggle()
+                },
             ),
         contentAlignment = Alignment.Center,
     ) {
         Canvas(Modifier.size(22.dp)) {
             if (circle < 1f) {
-                drawCircle(color = stroke, style = Stroke(width = 1.5.dp.toPx()), alpha = 1f - circle * 0.35f)
+                drawCircle(color = stroke, style = Stroke(width = 1.6.dp.toPx()), alpha = 1f - circle * 0.35f)
             }
             if (circle > 0f) {
                 drawCircle(fill, radius = size.minDimension / 2f * (0.72f + 0.28f * circle), alpha = circle)
@@ -111,7 +142,7 @@ fun CheckCircle(done: Boolean, onToggle: () -> Unit, play: Boolean = false) {
                 drawPath(
                     segment,
                     mark,
-                    style = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                    style = Stroke(width = 1.9.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
                 )
             }
         }
@@ -150,6 +181,129 @@ fun BackChevron(color: Color, modifier: Modifier = Modifier) {
 }
 
 @Composable
+fun ChevronRight(color: Color, modifier: Modifier = Modifier, width: Dp = 7.dp, height: Dp = 12.dp) {
+    Canvas(modifier.size(width = width, height = height)) {
+        val stroke = Stroke(width = 1.7.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val path = Path().apply {
+            moveTo(0f, 0f)
+            lineTo(size.width, size.height / 2f)
+            lineTo(0f, size.height)
+        }
+        drawPath(path, color, style = stroke)
+    }
+}
+
+@Composable
+fun SearchGlyph(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier.size(16.dp)) {
+        val strokeWidth = 1.5.dp.toPx()
+        val radius = size.minDimension * 0.34f
+        val center = Offset(size.width * 0.42f, size.height * 0.42f)
+        drawCircle(color = color, radius = radius, center = center, style = Stroke(width = strokeWidth))
+        val offset = radius * 0.72f
+        drawLine(
+            color = color,
+            start = Offset(center.x + offset, center.y + offset),
+            end = Offset(size.width * 0.88f, size.height * 0.88f),
+            strokeWidth = strokeWidth,
+            cap = StrokeCap.Round,
+        )
+    }
+}
+
+@Composable
+fun ClearGlyph(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier.size(16.dp)) {
+        val strokeWidth = 1.6.dp.toPx()
+        drawCircle(color = color.copy(alpha = 0.22f))
+        val inset = size.minDimension * 0.33f
+        drawLine(
+            color = color,
+            start = Offset(inset, inset),
+            end = Offset(size.width - inset, size.height - inset),
+            strokeWidth = strokeWidth,
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = color,
+            start = Offset(size.width - inset, inset),
+            end = Offset(inset, size.height - inset),
+            strokeWidth = strokeWidth,
+            cap = StrokeCap.Round,
+        )
+    }
+}
+
+@Composable
+fun ArrowUpGlyph(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier.size(14.dp)) {
+        val stroke = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        drawLine(
+            color = color,
+            start = Offset(size.width / 2f, size.height * 0.85f),
+            end = Offset(size.width / 2f, size.height * 0.15f),
+            strokeWidth = stroke.width,
+            cap = StrokeCap.Round,
+        )
+        val head = Path().apply {
+            moveTo(size.width * 0.2f, size.height * 0.45f)
+            lineTo(size.width / 2f, size.height * 0.15f)
+            lineTo(size.width * 0.8f, size.height * 0.45f)
+        }
+        drawPath(head, color, style = stroke)
+    }
+}
+
+@Composable
+fun NavBar(
+    backLabel: String,
+    onBack: () -> Unit,
+    title: String? = null,
+    trailing: @Composable RowScope.() -> Unit = {},
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 44.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .heightIn(min = 48.dp)
+                .clickable(onClick = onBack)
+                .padding(start = 12.dp, end = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            BackChevron(color = MaterialTheme.colorScheme.primary)
+            Text(
+                text = backLabel,
+                color = MaterialTheme.colorScheme.primary,
+                fontSize = 17.sp,
+                modifier = Modifier.padding(start = 5.dp),
+            )
+        }
+        if (title != null) {
+            Text(
+                text = title,
+                color = MaterialTheme.colorScheme.onBackground,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.align(Alignment.Center),
+            )
+        }
+        Row(
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            content = trailing,
+        )
+    }
+}
+
+@Composable
 fun Segmented(selected: Repeat, onSelect: (Repeat) -> Unit, modifier: Modifier = Modifier) {
     val options = listOf(
         Repeat.ONCE to "单次",
@@ -172,13 +326,13 @@ fun Segmented(selected: Repeat, onSelect: (Repeat) -> Unit, modifier: Modifier =
                     .clip(RoundedCornerShape(7.dp))
                     .background(if (active) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
                     .clickable { onSelect(repeat) }
-                    .padding(vertical = 6.dp),
+                    .padding(vertical = 7.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = label,
                     fontSize = 13.sp,
-                    fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                     color = if (active) {
                         MaterialTheme.colorScheme.onSecondaryContainer
                     } else {
@@ -190,7 +344,7 @@ fun Segmented(selected: Repeat, onSelect: (Repeat) -> Unit, modifier: Modifier =
     }
 }
 
-class RowAction(val label: String, val onClick: () -> Unit)
+class RowAction(val label: String, val color: Color? = null, val onClick: () -> Unit)
 
 @Composable
 fun TodoRow(
@@ -203,19 +357,19 @@ fun TodoRow(
 ) {
     val subtitle = listSubtitle(item.subtitle, item.timeLabel)
     val notes = item.notes.trim().ifBlank { null }
-    val hasAccessory = item.timeLabel != null || !item.appPackage.isNullOrBlank() || item.imagePaths.isNotEmpty()
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 44.dp)
-            .clickable(onClick = onOpen),
+            .heightIn(min = 48.dp)
+            .clickable(onClick = onOpen)
+            .padding(end = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         CheckCircle(done = done, onToggle = onToggle, play = animateCheck)
         Column(
             modifier = Modifier
                 .weight(1f)
-                .padding(top = 10.dp, bottom = 10.dp, end = if (hasAccessory) 0.dp else 16.dp),
+                .padding(vertical = 10.dp),
         ) {
             Text(
                 text = item.title,
@@ -273,9 +427,6 @@ fun TodoRow(
         item.imagePaths.firstOrNull()?.let { path ->
             TodoThumb(path, Modifier.padding(start = 8.dp))
         }
-        if (hasAccessory) {
-            Box(Modifier.padding(end = 12.dp))
-        }
     }
 }
 
@@ -300,6 +451,43 @@ fun InsetCard(modifier: Modifier = Modifier, content: @Composable ColumnScope.()
             .animateContentSize(),
         content = content,
     )
+}
+
+@Composable
+fun SettingRow(
+    label: String,
+    value: String = "",
+    showChevron: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            color = MaterialTheme.colorScheme.onSurface,
+            fontSize = 17.sp,
+            modifier = Modifier.weight(1f),
+        )
+        if (value.isNotEmpty()) {
+            Text(
+                text = value,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 15.sp,
+            )
+        }
+        if (showChevron) {
+            ChevronRight(
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 6.dp),
+            )
+        }
+    }
 }
 
 @Composable
@@ -357,7 +545,7 @@ private fun SwipeTodoRow(
     onDelete: () -> Unit,
 ) {
     val density = LocalDensity.current
-    val button = if (actions.isEmpty()) 80.dp else 56.dp
+    val button = if (actions.isEmpty()) 80.dp else 54.dp
     val actionWidth = button * (actions.size + 1)
     val actionWidthPx = with(density) { actionWidth.toPx() }
     val onOpenSwipeState = rememberUpdatedState(onOpenSwipe)
@@ -386,15 +574,23 @@ private fun SwipeTodoRow(
         if (open || state.offset.isNaN() || state.currentValue == SwipeAnchor.Closed) return@LaunchedEffect
         state.animateTo(SwipeAnchor.Closed)
     }
+    val swiping = !state.offset.isNaN() && state.offset < -0.5f
+    val defaultPalette = listOf(Color(0xFF5856D6), Color(0xFF0066CC), Color(0xFF636366), Color(0xFF48484A))
     Box(Modifier.fillMaxWidth()) {
-        Row(
-            Modifier.matchParentSize(),
-            horizontalArrangement = Arrangement.End,
-        ) {
-            actions.forEach { action ->
-                SwipeAction(action.label, Color(0xFF636366), button, action.onClick)
+        if (swiping) {
+            Row(
+                Modifier.matchParentSize(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                actions.forEachIndexed { idx, action ->
+                    val bg = action.color ?: defaultPalette[idx % defaultPalette.size]
+                    SwipeAction(action.label, bg, button) {
+                        onCloseSwipe()
+                        action.onClick()
+                    }
+                }
+                SwipeAction("删除", MaterialTheme.colorScheme.error, button, onDelete)
             }
-            SwipeAction("删除", MaterialTheme.colorScheme.error, button, onDelete)
         }
         Column(
             Modifier
@@ -412,7 +608,7 @@ private fun SwipeTodoRow(
 }
 
 @Composable
-private fun SwipeAction(text: String, color: Color, width: androidx.compose.ui.unit.Dp, onClick: () -> Unit) {
+private fun SwipeAction(text: String, color: Color, width: Dp, onClick: () -> Unit) {
     Box(
         Modifier
             .fillMaxHeight()
@@ -424,7 +620,7 @@ private fun SwipeAction(text: String, color: Color, width: androidx.compose.ui.u
         Text(
             text = text,
             color = Color.White,
-            fontSize = if (width < 70.dp) 14.sp else 15.sp,
+            fontSize = if (width < 70.dp) 13.sp else 15.sp,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
         )
@@ -433,23 +629,28 @@ private fun SwipeAction(text: String, color: Color, width: androidx.compose.ui.u
 
 @Composable
 fun ClearRow(label: String, onClick: () -> Unit) {
-    Text(
-        text = label,
-        color = MaterialTheme.colorScheme.error,
-        fontSize = 15.sp,
-        textAlign = TextAlign.Center,
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(vertical = 12.dp),
-    )
+            .heightIn(min = 48.dp)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            color = MaterialTheme.colorScheme.error,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Medium,
+            textAlign = TextAlign.Center,
+        )
+    }
 }
 
 @Composable
-fun Hairline() {
+fun Hairline(startPadding: Dp = 48.dp) {
     Box(
         Modifier
-            .padding(start = 52.dp)
+            .padding(start = startPadding)
             .fillMaxWidth()
             .height(0.5.dp)
             .background(MaterialTheme.colorScheme.outlineVariant),
@@ -461,9 +662,9 @@ fun CompletedHeader(count: Int, expanded: Boolean, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(44.dp)
+            .heightIn(min = 48.dp)
             .clickable(onClick = onClick)
-            .padding(start = 16.dp, end = 16.dp),
+            .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
@@ -474,6 +675,390 @@ fun CompletedHeader(count: Int, expanded: Boolean, onClick: () -> Unit) {
                 expanded = expanded,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(start = 6.dp),
+            )
+        }
+    }
+}
+
+@Composable
+fun ConfirmDialog(
+    title: String,
+    message: String,
+    confirmLabel: String,
+    destructive: Boolean = true,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        titleContentColor = MaterialTheme.colorScheme.onSurface,
+        textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        title = {
+            Text(title, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+        },
+        text = {
+            Text(message, fontSize = 15.sp)
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text(
+                    text = confirmLabel,
+                    color = if (destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("取消", color = MaterialTheme.colorScheme.primary, fontSize = 17.sp)
+            }
+        },
+    )
+}
+
+@Composable
+fun WheelPickerSheet(
+    title: String,
+    items: List<String>,
+    initialIndex: Int,
+    onConfirm: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var selected by remember(title, items) { mutableIntStateOf(initialIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0))) }
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+        containerColor = MaterialTheme.colorScheme.surface,
+        dragHandle = null,
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(bottom = 16.dp),
+        ) {
+            SheetHeader(
+                title = title,
+                onDismiss = onDismiss,
+                onConfirm = { onConfirm(selected) },
+            )
+            Hairline(startPadding = 0.dp)
+            WheelColumn(
+                items = items,
+                initialIndex = initialIndex,
+                onSelect = { selected = it },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 12.dp),
+            )
+        }
+    }
+}
+
+@Composable
+fun ClockPickerSheet(
+    title: String,
+    initialMinutes: Int,
+    onConfirm: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val hours = remember { (0..23).map { "%02d 时".format(it) } }
+    val minutes = remember { (0..59).map { "%02d 分".format(it) } }
+    var hour by remember(initialMinutes) { mutableIntStateOf((initialMinutes / 60).coerceIn(0, 23)) }
+    var minute by remember(initialMinutes) { mutableIntStateOf((initialMinutes % 60).coerceIn(0, 59)) }
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+        containerColor = MaterialTheme.colorScheme.surface,
+        dragHandle = null,
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(bottom = 16.dp),
+        ) {
+            SheetHeader(
+                title = title,
+                onDismiss = onDismiss,
+                onConfirm = { onConfirm(hour * 60 + minute) },
+            )
+            Hairline(startPadding = 0.dp)
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                WheelColumn(
+                    items = hours,
+                    initialIndex = hour,
+                    onSelect = { hour = it },
+                    modifier = Modifier.weight(1f),
+                )
+                WheelColumn(
+                    items = minutes,
+                    initialIndex = minute,
+                    onSelect = { minute = it },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SheetHeader(title: String, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 52.dp)
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .heightIn(min = 48.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(onClick = onDismiss)
+                .padding(horizontal = 12.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text("取消", color = MaterialTheme.colorScheme.primary, fontSize = 17.sp)
+        }
+        Text(
+            text = title,
+            color = MaterialTheme.colorScheme.onSurface,
+            fontSize = 17.sp,
+            fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.weight(1f),
+        )
+        Box(
+            modifier = Modifier
+                .heightIn(min = 48.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(onClick = onConfirm)
+                .padding(horizontal = 12.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "确定",
+                color = MaterialTheme.colorScheme.primary,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+    }
+}
+
+@Composable
+private fun WheelColumn(
+    items: List<String>,
+    initialIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val safeInitial = initialIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0))
+    val state = rememberLazyListState(initialFirstVisibleItemIndex = safeInitial)
+    val fling = rememberSnapFlingBehavior(lazyListState = state)
+    val scope = rememberCoroutineScope()
+    val haptics = LocalHapticFeedback.current
+    var hapticArmed by remember(items) { mutableStateOf(false) }
+    var lastHapticIndex by remember(items) { mutableIntStateOf(safeInitial) }
+    val centerIndex by remember {
+        derivedStateOf {
+            val layout = state.layoutInfo
+            val visible = layout.visibleItemsInfo
+            if (visible.isEmpty()) return@derivedStateOf safeInitial
+            val viewportCenter = (layout.viewportStartOffset + layout.viewportEndOffset) / 2
+            visible.minByOrNull { abs((it.offset + it.size / 2) - viewportCenter) }?.index ?: safeInitial
+        }
+    }
+    LaunchedEffect(centerIndex) {
+        if (centerIndex in items.indices) {
+            onSelect(centerIndex)
+            if (hapticArmed && centerIndex != lastHapticIndex) {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            }
+            lastHapticIndex = centerIndex
+            hapticArmed = true
+        }
+    }
+    Box(
+        modifier = modifier.height(200.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(40.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)),
+        )
+        LazyColumn(
+            state = state,
+            flingBehavior = fling,
+            contentPadding = PaddingValues(vertical = 80.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(200.dp),
+        ) {
+            items(items.size) { index ->
+                val active = index == centerIndex
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(40.dp)
+                        .clickable {
+                            scope.launch { state.animateScrollToItem(index) }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = items[index],
+                        fontSize = if (active) 19.sp else 16.sp,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (active) {
+                            MaterialTheme.colorScheme.onSurface
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun NotifyPromptDialog(
+    status: NotifyStatus,
+    onRequestNotification: () -> Unit,
+    onOpenExactAlarm: () -> Unit,
+    onOpenBackground: () -> Unit,
+    onDismissLater: () -> Unit,
+    onDone: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDone,
+        containerColor = MaterialTheme.colorScheme.surface,
+        titleContentColor = MaterialTheme.colorScheme.onSurface,
+        textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        title = {
+            Text("开启准时提醒", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "为了准时收到待办与经期提醒，请按需要开启下面几项：",
+                    fontSize = 14.sp,
+                )
+                if (status.missingNotification) {
+                    NotifyActionCard(
+                        title = "通知权限",
+                        subtitle = "到点时在通知栏和锁屏显示提醒",
+                        onClick = onRequestNotification,
+                    )
+                }
+                if (status.missingExactAlarm) {
+                    NotifyActionCard(
+                        title = "闹钟和提醒权限",
+                        subtitle = "让系统按设定时间准时触发提醒",
+                        onClick = onOpenExactAlarm,
+                    )
+                }
+                status.backgroundTip?.let { tip ->
+                    NotifyActionCard(
+                        title = tip.title,
+                        subtitle = tip.subtitle,
+                        onClick = onOpenBackground,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDone) {
+                Text("知道了", color = MaterialTheme.colorScheme.primary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismissLater) {
+                Text("暂不再提示", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 15.sp)
+            }
+        },
+    )
+}
+
+@Composable
+private fun NotifyActionCard(title: String, subtitle: String, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(MaterialTheme.colorScheme.background)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, color = MaterialTheme.colorScheme.onSurface, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Text(subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
+        }
+        Text(
+            text = "去开启",
+            color = MaterialTheme.colorScheme.primary,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.padding(start = 8.dp),
+        )
+    }
+}
+
+@Composable
+fun UndoBanner(
+    message: String,
+    onUndo: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f))
+            .clickable(onClick = onDismiss)
+            .padding(start = 14.dp, end = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = message,
+            color = MaterialTheme.colorScheme.surface,
+            fontSize = 14.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .weight(1f)
+                .padding(vertical = 12.dp),
+        )
+        Box(
+            modifier = Modifier
+                .heightIn(min = 44.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(onClick = onUndo)
+                .padding(horizontal = 12.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "撤销",
+                color = MaterialTheme.colorScheme.primary,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
             )
         }
     }
